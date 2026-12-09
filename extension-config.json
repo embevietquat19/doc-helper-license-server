@@ -1,0 +1,13 @@
+{
+  "ok": true,
+  "canva": {
+    "enabled": true,
+    "priceVnd": 40000,
+    "priceLabelVi": "40k/năm",
+    "priceLabelEn": "40k/year",
+    "priceFullVi": "40.000đ/năm",
+    "priceFullEn": "40,000 VND/year",
+    "zalo": "0886899594"
+  },
+  "announcement": { "vi": "", "en": "", "url": "" }
+}
