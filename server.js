@@ -203,11 +203,22 @@ try {
   const parsed = JSON.parse(raw);
   if (parsed && typeof parsed.version === 'string' && typeof parsed.url === 'string') {
     LATEST_EXTENSION = { version: parsed.version, url: parsed.url, notes: typeof parsed.notes === 'string' ? parsed.notes : '' };
+    if (typeof parsed.sha256 === 'string') LATEST_EXTENSION.sha256 = parsed.sha256;
+    if (typeof parsed.minVersion === 'string') LATEST_EXTENSION.minVersion = parsed.minVersion;
   }
 } catch (e) { LATEST_EXTENSION = null; }
 app.get('/api/latest-extension', (req, res) => {
   if (!LATEST_EXTENSION) return res.status(404).json({ ok: false, error: 'no_update_info' });
   res.json({ ok: true, ...LATEST_EXTENSION });
+});
+let EXTENSION_CONFIG = null;
+try {
+  const parsed = JSON.parse(require('node:fs').readFileSync(path.join(__dirname, 'extension-config.json'), 'utf8'));
+  if (parsed && parsed.ok === true && parsed.canva && typeof parsed.canva === 'object') EXTENSION_CONFIG = parsed;
+} catch (e) { EXTENSION_CONFIG = null; }
+app.get('/api/extension-config', (req, res) => {
+  if (!EXTENSION_CONFIG) return res.status(404).json({ ok: false, error: 'no_config' });
+  res.json(EXTENSION_CONFIG);
 });
 // Bản Blueberry ADS Block mới nhất cho popup của Blueberry báo update
 // (file latest-blueberry.json ở cùng thư mục; ZIP bản mới nằm trong
