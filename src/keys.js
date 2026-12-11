@@ -135,4 +135,54 @@ function makeFlowEmailLicense({ days = 30, note = '', maxDevices = 0, email = ''
   return { ...base, product: 'blueberry-flow', plan, monthlyQuota: quota };
 }
 
-module.exports = { generateKey, normalizeKey, isValidKeyFormat, hashKey, makeLicense, normalizeEmail, isValidEmail, makeEmailLicense, UNLIMITED_EXPIRES_AT, isUnlimitedExpiry, daysRemaining, isUnlimitedDevices, FLOW_PLANS, isValidFlowPlan, makeFlowEmailLicense };
+// --- License Hub (server 1.6.0) ---
+// Product dùng chung cho hub: Doc Helper / Blueberry / Flow giữ nguyên,
+// thêm digimar / fbads / dmos / appos (appos chỉ là placeholder — chưa có
+// client verify, chưa đưa vào bulk UI mặc định).
+const HUB_PRODUCTS = ['doc-helper', 'blueberry', 'blueberry-flow', 'digimar', 'fbads', 'dmos', 'appos'];
+// Chỉ 4 product này là entitlement học tập do hub cấp qua bulk/entitlements.
+const HUB_APP_PRODUCTS = ['digimar', 'fbads', 'dmos', 'appos'];
+const HUB_ROLES = ['student', 'teacher', 'admin'];
+function isValidHubProduct(p) { return typeof p === 'string' && HUB_PRODUCTS.includes(p); }
+function isValidHubAppProduct(p) { return typeof p === 'string' && HUB_APP_PRODUCTS.includes(p); }
+function isValidHubRole(r) { return typeof r === 'string' && HUB_ROLES.includes(r); }
+// FBADS: username đăng nhập (không phải email). 3–32 ký tự, bắt đầu bằng
+// chữ/số, chỉ chữ/số, dấu gạch dưới, gạch ngang, chấm.
+const FBADS_USERNAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{2,31}$/;
+function isValidFbadsUsername(u) { return typeof u === 'string' && FBADS_USERNAME_RE.test(u); }
+// FBADS chỉ có teacher là cao nhất — không map hub role admin thành admin FBADS.
+function isValidRoleForProduct(role, product) {
+  if (!isValidHubRole(role)) return false;
+  if (product === 'fbads' && role === 'admin') return false;
+  return true;
+}
+
+// Client secret cho verify server-to-server: mỗi client (digimar, fbads,
+// ...) có secret riêng, cấu hình bằng env LICENSE_CLIENT_SECRETS dạng JSON
+// {"digimar":"...","fbads":"..."} hoặc danh sách "digimar:secret,fbads:secret".
+// Không commit secret, không trả secret trong response/log.
+function parseClientSecrets(raw) {
+  const out = {};
+  if (typeof raw !== 'string' || !raw.trim()) return out;
+  const s = raw.trim();
+  try {
+    const parsed = JSON.parse(s);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      for (const [k, v] of Object.entries(parsed)) {
+        if (typeof v === 'string' && v) out[k.trim()] = v;
+      }
+      return out;
+    }
+  } catch { /* không phải JSON — thử dạng danh sách */ }
+  for (const part of s.split(',')) {
+    const i = part.indexOf(':');
+    if (i > 0) {
+      const id = part.slice(0, i).trim();
+      const secret = part.slice(i + 1).trim();
+      if (id && secret) out[id] = secret;
+    }
+  }
+  return out;
+}
+
+module.exports = { generateKey, normalizeKey, isValidKeyFormat, hashKey, makeLicense, normalizeEmail, isValidEmail, makeEmailLicense, UNLIMITED_EXPIRES_AT, isUnlimitedExpiry, daysRemaining, isUnlimitedDevices, FLOW_PLANS, isValidFlowPlan, makeFlowEmailLicense, HUB_PRODUCTS, HUB_APP_PRODUCTS, HUB_ROLES, isValidHubProduct, isValidHubAppProduct, isValidHubRole, isValidFbadsUsername, isValidRoleForProduct, parseClientSecrets };
