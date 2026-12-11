@@ -1,14 +1,15 @@
 {
   "name": "doc-helper-license-server",
-  "version": "1.5.0",
-  "description": "License server cho Doc Helper + Blueberry ADS Block + Blueberry Flow — tách theo product, quota tháng cho Flow, hàng đợi Muse (v1.5.0).",
+  "version": "1.6.0",
+  "description": "License server cho Doc Helper + Blueberry ADS Block + Blueberry Flow + License Hub (DigiMar/FBADS/DMOS/appos) — tách theo product, quota tháng cho Flow, hàng đợi Muse (v1.5.0), verify entitlement + bulk (v1.6.0).",
   "private": true,
   "type": "commonjs",
   "engines": {
     "node": ">=22"
   },
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "test": "node tests/test-license-server.mjs && node tests/test-flow-server.mjs && node tests/test-hub.mjs && node tests/test-hub-server.mjs"
   },
   "dependencies": {
     "express": "^4.22.3"

@@ -38,7 +38,7 @@ const createFlow = (body) => j('/api/admin/flow/licenses', { ...auth, method: 'P
 
 // ---------- health + latest-flow ----------
 const health = await j('/');
-check('health: version 1.5.0', health.status === 200 && health.data.version === '1.5.0', health.data);
+check('health: version 1.6.0', health.status === 200 && health.data.version === '1.6.0', health.data);
 const latest = await j('/api/latest-flow');
 check('latest-flow: version 0.2.3 + url', latest.status === 200 && latest.data.ok && latest.data.version === '0.2.3' && latest.data.url.includes('blueberry-flow'), latest.data);
 

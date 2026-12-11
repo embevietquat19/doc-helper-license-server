@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Quản lý license — Doc Helper / Blueberry / Blueberry Flow</title>
+<title>Quản lý license — Doc Helper / Blueberry / Blueberry Flow / License Hub</title>
 <style>
   * { box-sizing: border-box; }
   body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; margin: 0; background: #f4f6f8; color: #1a2233; }
@@ -51,7 +51,7 @@
 </head>
 <body>
 <header>
-  <h1>Quản lý license — 3 tool</h1>
+  <h1>Quản lý license — 3 tool + Hub</h1>
   <button id="logoutBtn" style="display:none">Đăng xuất</button>
 </header>
 
@@ -70,6 +70,7 @@
       <button class="tool-tab active" data-tool="doc-helper" role="tab">📄 Doc Helper</button>
       <button class="tool-tab" data-tool="blueberry" role="tab">🫐 Blueberry ADS Block</button>
       <button class="tool-tab" data-tool="flow" role="tab">🌊 Blueberry Flow</button>
+      <button class="tool-tab" data-tool="hub" role="tab">🎓 License Hub</button>
     </div>
 
     <!-- ============ TAB 1: DOC HELPER (giữ nguyên 1.3.3) ============ -->
@@ -267,6 +268,196 @@
         <div id="flowList"><p class="muted">Đang tải…</p></div>
       </div>
     </div>
+
+    <!-- ============ TAB 4: LICENSE HUB — DigiMar / FBADS / DMOS / appos (1.6.0) ============ -->
+    <div id="pane-hub" class="tool-pane">
+      <div class="card">
+        <h2>Tạo entitlement lẻ — DigiMar / FBADS / DMOS / appos</h2>
+        <p class="muted">Một email có thể giữ nhiều entitlement theo từng app. FBADS chỉ có teacher là cao nhất (không gán admin). appos là placeholder — tạo được entitlement nhưng chưa có client verify.</p>
+        <div class="row">
+          <div>
+            <label for="hubEmail">Email *</label>
+            <input id="hubEmail" type="email" maxlength="254" placeholder="vidu@gmail.com">
+          </div>
+          <div>
+            <label for="hubName">Tên học viên</label>
+            <input id="hubName" type="text" maxlength="200" placeholder="Nguyễn Văn A">
+          </div>
+        </div>
+        <div class="row">
+          <div>
+            <label for="hubProduct">App</label>
+            <select id="hubProduct">
+              <option value="digimar">DigiMar — app.digimar.site</option>
+              <option value="fbads">FBADS — fbads.digimar.site</option>
+              <option value="dmos">DMOS — dmos.digimar.site</option>
+              <option value="appos">appos — placeholder, chưa có client</option>
+            </select>
+          </div>
+          <div>
+            <label for="hubRole">Role</label>
+            <select id="hubRole">
+              <option value="student">student</option>
+              <option value="teacher">teacher</option>
+              <option value="admin">admin</option>
+            </select>
+          </div>
+        </div>
+        <div class="row">
+          <div>
+            <label for="hubCohort">Cohort / lớp (vd: K2611)</label>
+            <input id="hubCohort" type="text" maxlength="120" placeholder="K2611">
+          </div>
+          <div>
+            <label for="hubFbadsUser">Username FBADS (chỉ khi app = FBADS)</label>
+            <input id="hubFbadsUser" type="text" maxlength="32" placeholder="hv01">
+          </div>
+        </div>
+        <div class="row">
+          <div>
+            <label for="hubDays">Số ngày dùng được (0 = không giới hạn)</label>
+            <input id="hubDays" type="number" min="0" max="3650" value="30">
+          </div>
+          <div>
+            <label for="hubMaxDevices">Số thiết bị tối đa (0 = không giới hạn)</label>
+            <input id="hubMaxDevices" type="number" min="0" max="20" value="2">
+          </div>
+        </div>
+        <label for="hubZalo">Số Zalo (không bắt buộc)</label>
+        <input id="hubZalo" type="tel" maxlength="20" placeholder="09xxxxxxxx">
+        <label for="hubNote">Ghi chú</label>
+        <input id="hubNote" type="text" maxlength="200" placeholder="Ví dụ: Lớp K2611 — học viên mới">
+        <button class="primary" id="hubCreateBtn">Tạo entitlement</button>
+        <div class="err" id="hubCreateErr"></div>
+        <p class="muted" id="hubCreateOk" style="display:none;color:#065f46">✅ Đã tạo entitlement.</p>
+      </div>
+
+      <div class="card" id="hubEditCard" style="display:none">
+        <h2>Sửa entitlement — <span id="hubEditIdent"></span></h2>
+        <div class="row">
+          <div>
+            <label for="hubEditRole">Role</label>
+            <select id="hubEditRole">
+              <option value="student">student</option>
+              <option value="teacher">teacher</option>
+              <option value="admin">admin</option>
+            </select>
+          </div>
+          <div>
+            <label for="hubEditCohort">Cohort / lớp</label>
+            <input id="hubEditCohort" type="text" maxlength="120">
+          </div>
+        </div>
+        <div class="row">
+          <div>
+            <label for="hubEditExpiry">Hết hạn ngày</label>
+            <input id="hubEditExpiry" type="date">
+          </div>
+          <div>
+            <label for="hubEditMaxDevices">Số thiết bị tối đa (0 = không giới hạn)</label>
+            <input id="hubEditMaxDevices" type="number" min="0" max="20" value="2">
+          </div>
+        </div>
+        <label class="check"><input type="checkbox" id="hubEditUnlimitedTime"> Không giới hạn thời gian</label>
+        <label for="hubEditFbadsUser">Username FBADS</label>
+        <input id="hubEditFbadsUser" type="text" maxlength="32">
+        <label for="hubEditZalo">Số Zalo</label>
+        <input id="hubEditZalo" type="tel" maxlength="20">
+        <label for="hubEditNote">Ghi chú</label>
+        <input id="hubEditNote" type="text" maxlength="200">
+        <div class="row">
+          <div><button class="primary" id="hubEditSaveBtn">Lưu thay đổi</button></div>
+          <div><button class="primary" id="hubEditCancelBtn" style="background:#64748b">Hủy</button></div>
+        </div>
+        <div class="err" id="hubEditErr"></div>
+        <p class="muted" id="hubEditOk" style="display:none;color:#065f46">✅ Đã lưu.</p>
+      </div>
+
+      <div class="card">
+        <h2>Danh sách entitlement</h2>
+        <div class="row">
+          <div>
+            <label for="hubFilterProduct">App</label>
+            <select id="hubFilterProduct">
+              <option value="">Tất cả (DigiMar / FBADS / DMOS / appos)</option>
+              <option value="digimar">DigiMar</option>
+              <option value="fbads">FBADS</option>
+              <option value="dmos">DMOS</option>
+              <option value="appos">appos</option>
+            </select>
+          </div>
+          <div>
+            <label for="hubFilterStatus">Trạng thái</label>
+            <select id="hubFilterStatus">
+              <option value="">Tất cả</option>
+              <option value="active">Còn hạn</option>
+              <option value="expired">Hết hạn</option>
+              <option value="revoked">Bị khóa</option>
+            </select>
+          </div>
+          <div>
+            <label for="hubFilterEmail">Tìm theo email</label>
+            <input id="hubFilterEmail" type="text" maxlength="254" placeholder="vidu@gmail.com">
+          </div>
+        </div>
+        <div id="hubList"><p class="muted">Đang tải…</p></div>
+        <div id="hubAuditBox" style="display:none;margin-top:16px">
+          <h3 style="margin:0 0 8px;font-size:14px">Lịch sử thay đổi — <span id="hubAuditIdent"></span></h3>
+          <div id="hubAuditList"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Cấp hàng loạt</h2>
+        <p class="muted">Tối đa 500 dòng/job. Luôn chạy <strong>dry-run</strong> xem trước, sửa lỗi rồi mới commit. Hub <strong>không tạo/không lưu mật khẩu</strong> — học viên đặt mật khẩu theo quy trình của từng app. File CSV cũ của DMOS có cột password sẽ bị bỏ qua (hệ thống cảnh báo, không lưu giá trị đó).</p>
+        <label>Chọn app (role mặc định student cho từng app)</label>
+        <div class="row">
+          <div><label class="check"><input type="checkbox" id="bulkAppDigimar" checked> DigiMar</label>
+            <select id="bulkRoleDigimar"><option value="student">student</option><option value="teacher">teacher</option><option value="admin">admin</option></select></div>
+          <div><label class="check"><input type="checkbox" id="bulkAppFbads" checked> FBADS</label>
+            <select id="bulkRoleFbads"><option value="student">student</option><option value="teacher">teacher</option></select></div>
+          <div><label class="check"><input type="checkbox" id="bulkAppDmos"> DMOS</label>
+            <select id="bulkRoleDmos"><option value="student">student</option><option value="teacher">teacher</option><option value="admin">admin</option></select></div>
+          <div><label class="check"><input type="checkbox" id="bulkAppAppos" disabled> appos — chưa có client</label></div>
+        </div>
+        <div class="row">
+          <div>
+            <label for="bulkCohort">Cohort mặc định cho job (không bắt buộc)</label>
+            <input id="bulkCohort" type="text" maxlength="120" placeholder="K2611">
+          </div>
+          <div>
+            <label for="bulkDays">Số ngày dùng được (0 = không giới hạn)</label>
+            <input id="bulkDays" type="number" min="0" max="3650" value="30">
+          </div>
+          <div>
+            <label for="bulkMaxDevices">Số thiết bị tối đa (0 = không giới hạn)</label>
+            <input id="bulkMaxDevices" type="number" min="0" max="20" value="2">
+          </div>
+        </div>
+        <label class="check"><input type="checkbox" id="bulkUpdateExisting"> Cập nhật entitlement đã có (thay vì bỏ qua)</label>
+        <label for="bulkCsv">Danh sách — paste CSV hoặc upload file .csv</label>
+        <textarea id="bulkCsv" rows="8" style="width:100%;padding:9px 10px;border:1px solid #cbd5e1;border-radius:6px;font-size:13px;font-family:ui-monospace,monospace" placeholder="name,email,apps,digimar_role,fbads_role,dmos_role,fbads_username,cohort,expires_days,max_devices,note,zalo&#10;Nguyen Van A,hv01@example.com,digimar;fbads,student,student,,hv01,K2611,30,2,,"></textarea>
+        <div class="row">
+          <div><button class="primary" id="bulkSampleBtn" style="background:#475569">Tải CSV mẫu</button></div>
+          <div><label for="bulkFile" class="primary" style="display:inline-block;text-align:center">Chọn file .csv…</label>
+            <input id="bulkFile" type="file" accept=".csv,text/csv" style="display:none"></div>
+        </div>
+        <p class="muted" id="bulkCount"></p>
+        <div class="row">
+          <div><button class="primary" id="bulkDryBtn">1. Xem trước (dry-run)</button></div>
+          <div><button class="primary" id="bulkCommitBtn" disabled>2. Xác nhận cấp (commit)</button></div>
+        </div>
+        <div class="err" id="bulkErr"></div>
+        <p class="muted" id="bulkPassWarn" style="display:none;color:#92400e">⚠️ File có cột password — hệ thống đã bỏ qua, không lưu/hiển thị mật khẩu.</p>
+        <div id="bulkPreview" style="margin-top:12px"></div>
+        <div id="bulkResult" style="margin-top:12px"></div>
+      </div>
+
+      <div class="card">
+        <h2>Lịch sử job cấp hàng loạt</h2>
+        <div id="bulkJobs"><p class="muted">Đang tải…</p></div>
+      </div>
+    </div>
   </div>
 </main>
 
@@ -301,6 +492,7 @@ document.querySelectorAll('.tool-tab').forEach((btn) => {
     $('pane-' + btn.dataset.tool).classList.add('active');
     if (btn.dataset.tool === 'flow') loadFlow();
     if (btn.dataset.tool === 'blueberry') loadBlueberry();
+    if (btn.dataset.tool === 'hub') { loadHubEntitlements(); loadBulkJobs(); }
   });
 });
 async function loadBlueberry() {
@@ -614,6 +806,374 @@ $('flCreateBtn').addEventListener('click', async () => {
     btn.disabled = false;
   }
 });
+
+/* ---------- License Hub (1.6.0) ---------- */
+let currentHubLicenses = [];
+let currentBulkJobId = null;
+
+async function loadHubEntitlements() {
+  const product = $('hubFilterProduct').value;
+  const status = $('hubFilterStatus').value;
+  const email = $('hubFilterEmail').value.trim();
+  const qs = new URLSearchParams();
+  if (product) qs.set('product', product);
+  if (status) qs.set('status', status);
+  if (email) qs.set('email', email);
+  qs.set('limit', '200');
+  const data = await api('/api/admin/entitlements?' + qs.toString());
+  if (!data.ok) return;
+  currentHubLicenses = data.entitlements;
+  renderHubList(data.entitlements);
+}
+
+function renderHubList(list) {
+  if (!list.length) { $('hubList').innerHTML = '<p class="muted">Chưa có entitlement nào.</p>'; return; }
+  let html = '<table><thead><tr><th>Email</th><th>App / Role</th><th>Cohort</th><th>Hết hạn</th><th>Thiết bị</th><th>Trạng thái</th><th></th></tr></thead><tbody>';
+  for (const l of list) {
+    const expiry = l.expiresAt >= 253402300799999 ? 'Không giới hạn' : fmtDate(l.expiresAt);
+    const devices = l.maxDevices === 0 ? `${l.deviceCount} · không giới hạn` : `${l.deviceCount} / ${l.maxDevices}`;
+    html += `<tr>
+      <td>${escapeHtml(l.email)}<br><span class="muted">#${l.id} · ${escapeHtml(l.fbadsUsername ? 'FBADS: ' + l.fbadsUsername : '')}${l.fbadsUsername && l.note ? ' · ' : ''}${escapeHtml(l.note || '')}</span></td>
+      <td><strong>${escapeHtml(l.product)}</strong><br>${escapeHtml(l.role || '')}</td>
+      <td>${escapeHtml(l.cohortName || l.cohortId || '')}</td>
+      <td>${expiry}</td>
+      <td>${devices}</td>
+      <td>${statusBadge(l)}</td>
+      <td>
+        <button class="act" data-act="hub-edit" data-id="${l.id}">Sửa</button>
+        ${l.revoked
+          ? `<button class="act" data-act="hub-restore" data-id="${l.id}">Mở lại</button>`
+          : `<button class="act danger" data-act="hub-revoke" data-id="${l.id}">Khóa</button>`}
+        <button class="act" data-act="hub-audit" data-id="${l.id}">Lịch sử</button>
+        <button class="act danger" data-act="hub-delete" data-id="${l.id}">Xóa</button>
+      </td>
+    </tr>`;
+  }
+  html += '</tbody></table>';
+  $('hubList').innerHTML = html;
+}
+
+$('hubList').addEventListener('click', async (e) => {
+  const btn = e.target.closest('button[data-act]');
+  if (!btn) return;
+  const id = btn.dataset.id;
+  const act = btn.dataset.act;
+  const lic = currentHubLicenses.find((l) => String(l.id) === String(id));
+  if (act === 'hub-edit' && lic) {
+    $('hubEditIdent').textContent = lic.email + ' · ' + lic.product;
+    $('hubEditRole').value = lic.role || 'student';
+    $('hubEditCohort').value = lic.cohortName || lic.cohortId || '';
+    $('hubEditExpiry').value = lic.expiresAt >= 253402300799999 ? '' : new Date(lic.expiresAt).toISOString().slice(0, 10);
+    $('hubEditUnlimitedTime').checked = lic.expiresAt >= 253402300799999;
+    $('hubEditMaxDevices').value = lic.maxDevices;
+    $('hubEditFbadsUser').value = lic.fbadsUsername || '';
+    $('hubEditZalo').value = lic.zalo || '';
+    $('hubEditNote').value = lic.note || '';
+    $('hubEditCard').style.display = '';
+    $('hubEditCard').dataset.id = id;
+    $('hubEditErr').style.display = 'none';
+    $('hubEditOk').style.display = 'none';
+    $('hubEditCard').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    return;
+  }
+  if (act === 'hub-revoke' || act === 'hub-restore') {
+    await api(`/api/admin/entitlements/${id}/${act === 'hub-revoke' ? 'revoke' : 'restore'}`, { method: 'POST' });
+    loadHubEntitlements();
+    return;
+  }
+  if (act === 'hub-delete') {
+    if (!confirm('Xóa entitlement này? Học viên sẽ không verify được app tương ứng nữa.')) return;
+    await api(`/api/admin/entitlements/${id}`, { method: 'DELETE' });
+    loadHubEntitlements();
+    return;
+  }
+  if (act === 'hub-audit' && lic) {
+    const data = await api(`/api/admin/entitlements/${id}/audit`);
+    $('hubAuditIdent').textContent = lic.email + ' · ' + lic.product;
+    $('hubAuditBox').style.display = '';
+    $('hubAuditList').innerHTML = (data.audit || []).length
+      ? '<table><thead><tr><th>Thời gian</th><th>Hành động</th><th>Người làm</th></tr></thead><tbody>'
+        + data.audit.map((a) => `<tr><td>${fmtDate(a.createdAt)}</td><td>${escapeHtml(a.action)}</td><td>${escapeHtml(a.actor || '')}</td></tr>`).join('') + '</tbody></table>'
+      : '<p class="muted">Chưa có lịch sử.</p>';
+  }
+});
+
+$('hubCreateBtn').addEventListener('click', async () => {
+  const btn = $('hubCreateBtn');
+  btn.disabled = true;
+  $('hubCreateErr').style.display = 'none';
+  $('hubCreateOk').style.display = 'none';
+  try {
+    const r = await fetch('/api/admin/entitlements', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: $('hubEmail').value.trim(),
+        name: $('hubName').value.trim(),
+        product: $('hubProduct').value,
+        role: $('hubRole').value,
+        cohortId: $('hubCohort').value.trim(),
+        cohortName: $('hubCohort').value.trim(),
+        days: Number($('hubDays').value),
+        maxDevices: Number($('hubMaxDevices').value),
+        zalo: $('hubZalo').value.trim(),
+        note: $('hubNote').value.trim(),
+        fbadsUsername: $('hubFbadsUser').value.trim()
+      })
+    });
+    const data = await r.json().catch(() => ({}));
+    if (r.status === 401) { showLogin(); return; }
+    if (!data.ok) {
+      const errEl = $('hubCreateErr');
+      errEl.textContent = data.error === 'entitlement_exists' ? 'Email này đã có entitlement cho app này rồi.'
+        : data.error === 'bad_email' ? 'Email không đúng định dạng.'
+        : data.error === 'bad_role' ? 'Role không hợp lệ cho app này (FBADS không có admin).'
+        : data.error === 'bad_fbads_username' ? 'Username FBADS sai định dạng.'
+        : data.error === 'fbads_username_taken' ? 'Username FBADS đã có người dùng.'
+        : data.error === 'bad_zalo' ? 'Số Zalo không đúng (9–15 chữ số).'
+        : 'Tạo thất bại, thử lại.';
+      errEl.style.display = '';
+      return;
+    }
+    $('hubCreateOk').style.display = '';
+    $('hubEmail').value = '';
+    $('hubName').value = '';
+    $('hubNote').value = '';
+    loadHubEntitlements();
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$('hubEditSaveBtn').addEventListener('click', async () => {
+  const id = $('hubEditCard').dataset.id;
+  const btn = $('hubEditSaveBtn');
+  btn.disabled = true;
+  $('hubEditErr').style.display = 'none';
+  $('hubEditOk').style.display = 'none';
+  try {
+    const body = {
+      role: $('hubEditRole').value,
+      cohortId: $('hubEditCohort').value.trim(),
+      cohortName: $('hubEditCohort').value.trim(),
+      maxDevices: Number($('hubEditMaxDevices').value),
+      fbadsUsername: $('hubEditFbadsUser').value.trim(),
+      zalo: $('hubEditZalo').value.trim(),
+      note: $('hubEditNote').value.trim()
+    };
+    if ($('hubEditUnlimitedTime').checked) body.unlimitedTime = true;
+    else if ($('hubEditExpiry').value) body.expiresAtISO = $('hubEditExpiry').value;
+    const r = await fetch(`/api/admin/entitlements/${id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    const data = await r.json().catch(() => ({}));
+    if (r.status === 401) { showLogin(); return; }
+    if (!data.ok) {
+      $('hubEditErr').textContent = data.error === 'bad_role' ? 'Role không hợp lệ cho app này.'
+        : data.error === 'fbads_username_taken' ? 'Username FBADS đã có người dùng.'
+        : data.error === 'bad_fbads_username' ? 'Username FBADS sai định dạng.'
+        : 'Lưu thất bại, thử lại.';
+      $('hubEditErr').style.display = '';
+      return;
+    }
+    $('hubEditOk').style.display = '';
+    loadHubEntitlements();
+  } finally {
+    btn.disabled = false;
+  }
+});
+$('hubEditCancelBtn').addEventListener('click', () => { $('hubEditCard').style.display = 'none'; });
+['hubFilterProduct', 'hubFilterStatus'].forEach((id) => $(id).addEventListener('change', loadHubEntitlements));
+$('hubFilterEmail').addEventListener('change', loadHubEntitlements);
+
+/* ---------- Bulk: cấp hàng loạt ---------- */
+function bulkSelectedApps() {
+  const apps = [];
+  if ($('bulkAppDigimar').checked) apps.push('digimar');
+  if ($('bulkAppFbads').checked) apps.push('fbads');
+  if ($('bulkAppDmos').checked) apps.push('dmos');
+  return apps;
+}
+function bulkRoleFor(app) {
+  return app === 'digimar' ? $('bulkRoleDigimar').value
+    : app === 'fbads' ? $('bulkRoleFbads').value : $('bulkRoleDmos').value;
+}
+function parseCsvClient(text) {
+  const rows = [];
+  let row = [], field = '', inQ = false;
+  const src = String(text || '').replace(/^\uFEFF/, '');
+  for (let i = 0; i < src.length; i++) {
+    const c = src[i];
+    if (inQ) {
+      if (c === '"') { if (src[i + 1] === '"') { field += '"'; i++; } else inQ = false; }
+      else field += c;
+    } else if (c === '"') { if (field === '') inQ = true; else field += c; }
+    else if (c === ',') { row.push(field); field = ''; }
+    else if (c === '\n' || c === '\r') {
+      if (c === '\r' && src[i + 1] === '\n') i++;
+      row.push(field); field = '';
+      if (row.some((v) => v !== '')) rows.push(row);
+      row = [];
+    } else field += c;
+  }
+  if (field !== '' || row.length) { row.push(field); if (row.some((v) => v !== '')) rows.push(row); }
+  return rows;
+}
+function countCsvRows() {
+  const grid = parseCsvClient($('bulkCsv').value);
+  const n = grid.length > 1 ? grid.length - 1 : 0;
+  $('bulkCount').textContent = n ? `Đã nhập ${n} dòng dữ liệu (tối đa 500/job).` : '';
+  return n;
+}
+$('bulkCsv').addEventListener('input', countCsvRows);
+$('bulkFile').addEventListener('change', async (e) => {
+  const f = e.target.files && e.target.files[0];
+  if (!f) return;
+  $('bulkCsv').value = await f.text();
+  countCsvRows();
+});
+$('bulkSampleBtn').addEventListener('click', async () => {
+  const r = await fetch('/api/admin/bulk-licenses/sample-csv');
+  if (r.status === 401) { showLogin(); return; }
+  const blob = await r.blob();
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'bulk-sample.csv';
+  a.click();
+  URL.revokeObjectURL(a.href);
+});
+
+function bulkOptions() {
+  return {
+    days: Number($('bulkDays').value),
+    maxDevices: Number($('bulkMaxDevices').value),
+    cohort: $('bulkCohort').value.trim(),
+    updateExisting: $('bulkUpdateExisting').checked
+  };
+}
+// Áp app/role đã chọn ở UI vào từng row CSV (row không ghi apps thì dùng app đã chọn).
+function bulkRowsFromCsv() {
+  const grid = parseCsvClient($('bulkCsv').value);
+  if (grid.length < 2) return [];
+  const header = grid[0].map((h) => String(h || '').trim().toLowerCase());
+  const idx = (name) => header.indexOf(name);
+  const selected = bulkSelectedApps();
+  const rows = [];
+  for (let i = 1; i < grid.length; i++) {
+    const g = grid[i];
+    const get = (name) => { const k = idx(name); return k >= 0 ? String(g[k] || '').trim() : ''; };
+    const appsRaw = get('apps');
+    const apps = appsRaw ? appsRaw.split(/[;,]/).map((a) => a.trim().toLowerCase()).filter(Boolean) : selected;
+    const roles = {};
+    for (const p of apps) {
+      const r = get(p + '_role') || get('role');
+      roles[p] = (r || bulkRoleFor(p) || 'student').toLowerCase();
+    }
+    rows.push({
+      name: get('name'), email: get('email'), apps, roles,
+      fbadsUsername: get('fbads_username'),
+      cohort: get('cohort') || get('cohort_id'),
+      expiresDays: get('expires_days') === '' ? undefined : Number(get('expires_days')),
+      maxDevices: get('max_devices') === '' ? undefined : Number(get('max_devices')),
+      note: get('note'), zalo: get('zalo')
+    });
+  }
+  return rows;
+}
+
+$('bulkDryBtn').addEventListener('click', async () => {
+  const btn = $('bulkDryBtn');
+  btn.disabled = true;
+  $('bulkErr').style.display = 'none';
+  $('bulkPreview').innerHTML = '';
+  $('bulkResult').innerHTML = '';
+  $('bulkPassWarn').style.display = 'none';
+  $('bulkCommitBtn').disabled = true;
+  currentBulkJobId = null;
+  try {
+    const rows = bulkRowsFromCsv();
+    if (!rows.length) { $('bulkErr').textContent = 'Chưa có dòng dữ liệu nào — paste CSV hoặc upload file.'; $('bulkErr').style.display = ''; return; }
+    const r = await fetch('/api/admin/bulk-licenses/dry-run', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ rows, options: bulkOptions() })
+    });
+    const data = await r.json().catch(() => ({}));
+    if (r.status === 401) { showLogin(); return; }
+    if (!data.ok) {
+      $('bulkErr').textContent = data.error === 'too_many_rows' ? 'Quá 500 dòng — tách file thành nhiều job.'
+        : data.error === 'rate_limited' ? 'Quá nhiều lần dry-run trong 1 giờ — thử lại sau.'
+        : 'Dry-run thất bại, thử lại.';
+      $('bulkErr').style.display = '';
+      return;
+    }
+    if (data.passwordIgnored) $('bulkPassWarn').style.display = '';
+    currentBulkJobId = data.jobId;
+    const badge = (s) => s === 'ok' ? '<span class="badge ok">Sẽ tạo</span>' : s === 'skipped' ? '<span class="badge warn">Đã có</span>' : '<span class="badge bad">Lỗi</span>';
+    let html = `<p><strong>Kết quả xem trước — job #${data.jobId}:</strong> ${data.okRows} sẽ tạo · ${data.skippedRows} đã có · ${data.errorRows} lỗi / tổng ${data.totalRows} dòng.</p>`;
+    html += '<table><thead><tr><th>Dòng</th><th>Tên / Email</th><th>App</th><th>Username FBADS</th><th>Trạng thái</th><th>Lỗi</th></tr></thead><tbody>';
+    for (const row of data.rows) {
+      html += `<tr><td>${row.rowNo}</td><td>${escapeHtml(row.name)}<br>${escapeHtml(row.email)}</td><td>${escapeHtml(row.products.join(', '))}<br><span class="muted">${escapeHtml(Object.entries(row.roles || {}).map(([p, r]) => p + ':' + r).join(', '))}</span></td><td>${escapeHtml(row.fbadsUsername || '')}${row.fbadsUsernameSuggested ? ' <span class="muted">(gợi ý)</span>' : ''}</td><td>${badge(row.status)}</td><td>${escapeHtml(row.errorMessage || '')}</td></tr>`;
+    }
+    html += '</tbody></table><p class="muted">Sửa các dòng lỗi trong textarea rồi chạy lại dry-run trước khi commit.</p>';
+    $('bulkPreview').innerHTML = html;
+    $('bulkCommitBtn').disabled = data.okRows === 0;
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$('bulkCommitBtn').addEventListener('click', async () => {
+  if (!currentBulkJobId) return;
+  if (!confirm(`Xác nhận cấp entitlement cho job #${currentBulkJobId}? Hành động này tạo license thật (test thì dùng email test).`)) return;
+  const btn = $('bulkCommitBtn');
+  btn.disabled = true;
+  $('bulkErr').style.display = 'none';
+  try {
+    const r = await fetch('/api/admin/bulk-licenses/commit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jobId: currentBulkJobId })
+    });
+    const data = await r.json().catch(() => ({}));
+    if (r.status === 401) { showLogin(); return; }
+    if (!data.ok) {
+      $('bulkErr').textContent = data.error === 'rate_limited' ? 'Quá nhiều lần commit trong 1 giờ (tối đa 5) — thử lại sau.'
+        : data.error === 'job_not_found' ? 'Không tìm thấy job này nữa.'
+        : 'Commit thất bại, thử lại.';
+      $('bulkErr').style.display = '';
+      btn.disabled = false;
+      return;
+    }
+    let html = `<p><strong>✅ Đã commit job #${data.jobId}:</strong> tạo ${data.created} · cập nhật ${data.updated} · bỏ qua ${data.skipped} · lỗi ${data.failed}.</p>`;
+    if ((data.errors || []).length) {
+      const csvErr = 'row_no,email,error_code,error_message\n' + data.errors.map((e) => `${e.rowNo},${e.email},${e.errorCode},"${String(e.errorMessage || '').replace(/"/g, '""')}"`).join('\n');
+      const blob = new Blob([csvErr], { type: 'text/csv' });
+      html += `<p><a href="${URL.createObjectURL(blob)}" download="bulk-errors-job-${data.jobId}.csv">Tải danh sách lỗi (CSV)</a> để sửa và chạy lại.</p>`;
+    }
+    html += `<p><a href="/api/admin/bulk-jobs/${data.jobId}/dmos-csv" target="_blank" rel="noopener">Tải CSV tương thích DMOS</a> (name,email,role — không có password) để nhập vào DMOS.</p>`;
+    $('bulkResult').innerHTML = html;
+    loadBulkJobs();
+    loadHubEntitlements();
+  } finally {
+    btn.disabled = true;
+  }
+});
+
+async function loadBulkJobs() {
+  const data = await api('/api/admin/bulk-jobs?limit=20');
+  if (!data.ok) return;
+  if (!data.jobs.length) { $('bulkJobs').innerHTML = '<p class="muted">Chưa có job nào.</p>'; return; }
+  let html = '<table><thead><tr><th>Job</th><th>Thời gian</th><th>Trạng thái</th><th>Tổng / Tạo / Lỗi / Bỏ qua</th><th></th></tr></thead><tbody>';
+  for (const job of data.jobs) {
+    const s = job.resultSummary || {};
+    html += `<tr><td>#${job.id}</td><td>${fmtDate(job.createdAt)}</td><td>${escapeHtml(job.status)}</td><td>${job.totalRows} / ${s.created ?? job.okRows} / ${s.failed ?? job.errorRows} / ${s.skipped ?? job.skippedRows}</td><td><a href="/api/admin/bulk-jobs/${job.id}/dmos-csv" target="_blank" rel="noopener">CSV DMOS</a></td></tr>`;
+  }
+  html += '</tbody></table>';
+  $('bulkJobs').innerHTML = html;
+}
 
 /* ---------- Login / logout / create Doc Helper (giữ nguyên) ---------- */
 $('loginBtn').addEventListener('click', async () => {

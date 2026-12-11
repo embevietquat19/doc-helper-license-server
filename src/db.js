@@ -93,6 +93,69 @@ try { db.exec(`ALTER TABLE licenses ADD COLUMN plan TEXT DEFAULT ''`); } catch (
 try { db.exec(`ALTER TABLE licenses ADD COLUMN monthly_quota INTEGER`); } catch (e) { /* cột đã có */ }
 try { db.exec(`ALTER TABLE licenses ADD COLUMN used_this_month INTEGER NOT NULL DEFAULT 0`); } catch (e) { /* cột đã có */ }
 try { db.exec(`ALTER TABLE licenses ADD COLUMN month_key TEXT DEFAULT ''`); } catch (e) { /* cột đã có */ }
+// 1.6.0 (License Hub): cột entitlement trên licenses — additive, không phá
+// dữ liệu cũ. role/cohort/fbads_username/source/job_id/bundle_id.
+try { db.exec(`ALTER TABLE licenses ADD COLUMN role TEXT NOT NULL DEFAULT 'student'`); } catch (e) { /* cột đã có */ }
+try { db.exec(`ALTER TABLE licenses ADD COLUMN cohort_id TEXT DEFAULT ''`); } catch (e) { /* cột đã có */ }
+try { db.exec(`ALTER TABLE licenses ADD COLUMN cohort_name TEXT DEFAULT ''`); } catch (e) { /* cột đã có */ }
+try { db.exec(`ALTER TABLE licenses ADD COLUMN fbads_username TEXT DEFAULT ''`); } catch (e) { /* cột đã có */ }
+try { db.exec(`ALTER TABLE licenses ADD COLUMN source TEXT DEFAULT 'manual'`); } catch (e) { /* cột đã có */ }
+try { db.exec(`ALTER TABLE licenses ADD COLUMN job_id INTEGER DEFAULT NULL`); } catch (e) { /* cột đã có */ }
+try { db.exec(`ALTER TABLE licenses ADD COLUMN bundle_id TEXT DEFAULT ''`); } catch (e) { /* cột đã có */ }
+// Bảng hub mới (1.6.0): danh tính trung tâm, job bulk, row bulk, audit.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS hub_accounts (
+    email TEXT PRIMARY KEY,
+    name TEXT NOT NULL DEFAULT '',
+    zalo TEXT DEFAULT '',
+    note TEXT DEFAULT '',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS bulk_jobs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_by TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'dry_run',
+    total_rows INTEGER NOT NULL DEFAULT 0,
+    ok_rows INTEGER NOT NULL DEFAULT 0,
+    error_rows INTEGER NOT NULL DEFAULT 0,
+    skipped_rows INTEGER NOT NULL DEFAULT 0,
+    input_hash TEXT NOT NULL DEFAULT '',
+    options_json TEXT NOT NULL DEFAULT '{}',
+    result_summary_json TEXT NOT NULL DEFAULT '{}'
+  );
+  CREATE TABLE IF NOT EXISTS bulk_job_rows (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id INTEGER NOT NULL REFERENCES bulk_jobs(id) ON DELETE CASCADE,
+    row_no INTEGER NOT NULL,
+    email TEXT NOT NULL DEFAULT '',
+    name TEXT NOT NULL DEFAULT '',
+    products_json TEXT NOT NULL DEFAULT '[]',
+    roles_json TEXT NOT NULL DEFAULT '{}',
+    status TEXT NOT NULL DEFAULT 'pending',
+    error_code TEXT DEFAULT '',
+    error_message TEXT DEFAULT '',
+    created_license_ids_json TEXT NOT NULL DEFAULT '[]',
+    created_at INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS hub_audit (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    actor TEXT NOT NULL DEFAULT '',
+    action TEXT NOT NULL,
+    email TEXT DEFAULT '',
+    product TEXT DEFAULT '',
+    license_id INTEGER,
+    job_id INTEGER,
+    detail_json TEXT NOT NULL DEFAULT '{}',
+    ip TEXT DEFAULT '',
+    created_at INTEGER NOT NULL
+  );
+`);
+// 1.6.0: lưu row bulk đã chuẩn hoá (để commit lại từ jobId giữ đúng dữ
+// liệu đã preview ở dry-run: cohort, note, zalo, username FBADS gợi ý).
+// Chạy SAU CREATE TABLE bulk_job_rows ở trên.
+try { db.exec(`ALTER TABLE bulk_job_rows ADD COLUMN row_json TEXT DEFAULT '{}'`); } catch (e) { /* cột đã có */ }
 // Index — PHẢI chạy SAU các ALTER ở trên. Trước đây index trên cột
 // product chạy trước khi cột được thêm, nên DB cũ (chưa có cột product)
 // crash ngay lúc load với "no such column: product" — đó là lỗi làm
@@ -104,7 +167,22 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_flow_usage_license ON flow_usage(license_id);
   CREATE INDEX IF NOT EXISTS idx_muse_tasks_status ON muse_tasks(status, created_at);
   CREATE INDEX IF NOT EXISTS idx_muse_tasks_task ON muse_tasks(task_id);
+  CREATE INDEX IF NOT EXISTS idx_licenses_job ON licenses(job_id);
+  CREATE INDEX IF NOT EXISTS idx_licenses_product_status ON licenses(product, revoked, expires_at);
+  CREATE INDEX IF NOT EXISTS idx_bulk_job_rows_job ON bulk_job_rows(job_id);
+  CREATE INDEX IF NOT EXISTS idx_hub_audit_license ON hub_audit(license_id, created_at);
+  CREATE INDEX IF NOT EXISTS idx_hub_audit_job ON hub_audit(job_id, created_at);
 `);
+// Unique (email, product) chỉ cho license đang hoạt động + unique
+// fbads_username: bọc try/catch để DB cũ có dữ liệu trùng (nếu có) không
+// làm server sập lúc khởi động — trường hợp đó admin xử lý trùng tay rồi
+// index sẽ được tạo ở lần khởi động sau.
+try {
+  db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_licenses_email_product_active_unique ON licenses(email, product) WHERE email <> '' AND revoked = 0;`);
+} catch (e) { console.log('[license-server] WARNING: không tạo được unique index (email, product) active — DB có thể đang trùng:', e.message); }
+try {
+  db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_licenses_fbads_username_unique ON licenses(fbads_username) WHERE fbads_username <> '';`);
+} catch (e) { console.log('[license-server] WARNING: không tạo được unique index fbads_username:', e.message); }
 // DB cũ chưa có bảng flow_usage — CREATE TABLE IF NOT EXISTS ở trên đã lo.
 
 function museTaskRow(r) {
@@ -144,7 +222,15 @@ function rowToLicense(r) {
     plan: r.plan || '',
     monthlyQuota: (r.monthly_quota === null || r.monthly_quota === undefined) ? null : r.monthly_quota,
     usedThisMonth: r.used_this_month || 0,
-    monthKey: r.month_key || ''
+    monthKey: r.month_key || '',
+    // 1.6.0 — License Hub:
+    role: r.role || 'student',
+    cohortId: r.cohort_id || '',
+    cohortName: r.cohort_name || '',
+    fbadsUsername: r.fbads_username || '',
+    source: r.source || 'manual',
+    jobId: (r.job_id === null || r.job_id === undefined) ? null : r.job_id,
+    bundleId: r.bundle_id || ''
   };
 }
 
@@ -200,12 +286,12 @@ function touchDevice(keyHashOrId, deviceId, byId) {
 module.exports = {
   db,
   DB_PATH,
-  createLicense({ keyHash, prefix, note, expiresAt, maxDevices, email, zalo, product, plan, monthlyQuota }) {
+  createLicense({ keyHash, prefix, note, expiresAt, maxDevices, email, zalo, product, plan, monthlyQuota, role, cohortId, cohortName, fbadsUsername, source, jobId, bundleId }) {
     const now = Date.now();
     const prod = product || 'doc-helper';
     const r = db.prepare(
-      'INSERT INTO licenses (key_hash, prefix, note, expires_at, max_devices, created_at, email, zalo, product, plan, monthly_quota, used_this_month, month_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)'
-    ).run(keyHash, prefix, note || '', expiresAt, maxDevices, now, email || '', zalo || '', prod, plan || '', (monthlyQuota === undefined ? null : monthlyQuota), currentMonthKey());
+      'INSERT INTO licenses (key_hash, prefix, note, expires_at, max_devices, created_at, email, zalo, product, plan, monthly_quota, used_this_month, month_key, role, cohort_id, cohort_name, fbads_username, source, job_id, bundle_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)'
+    ).run(keyHash, prefix, note || '', expiresAt, maxDevices, now, email || '', zalo || '', prod, plan || '', (monthlyQuota === undefined ? null : monthlyQuota), currentMonthKey(), role || 'student', cohortId || '', cohortName || '', fbadsUsername || '', source || 'manual', (jobId === undefined ? null : jobId), bundleId || '');
     return rowToLicense(db.prepare('SELECT * FROM licenses WHERE id = ?').get(r.lastInsertRowid));
   },
   // Sửa thông tin khách: chỉ cập nhật các trường có trong patch
@@ -224,6 +310,14 @@ module.exports = {
     if (typeof patch.product === 'string' && patch.product) { fields.push('product = ?'); vals.push(patch.product); }
     if (typeof patch.plan === 'string') { fields.push('plan = ?'); vals.push(patch.plan); }
     if (patch.monthlyQuota === null || Number.isFinite(patch.monthlyQuota)) { fields.push('monthly_quota = ?'); vals.push(patch.monthlyQuota); }
+    // 1.6.0 — License Hub:
+    if (typeof patch.role === 'string' && patch.role) { fields.push('role = ?'); vals.push(patch.role); }
+    if (typeof patch.cohortId === 'string') { fields.push('cohort_id = ?'); vals.push(patch.cohortId); }
+    if (typeof patch.cohortName === 'string') { fields.push('cohort_name = ?'); vals.push(patch.cohortName); }
+    if (typeof patch.fbadsUsername === 'string') { fields.push('fbads_username = ?'); vals.push(patch.fbadsUsername); }
+    if (typeof patch.source === 'string' && patch.source) { fields.push('source = ?'); vals.push(patch.source); }
+    if (patch.jobId === null || Number.isFinite(patch.jobId)) { fields.push('job_id = ?'); vals.push(patch.jobId); }
+    if (typeof patch.bundleId === 'string') { fields.push('bundle_id = ?'); vals.push(patch.bundleId); }
     if (Number.isFinite(patch.usedThisMonth) && patch.usedThisMonth >= 0) { fields.push('used_this_month = ?'); vals.push(Math.floor(patch.usedThisMonth)); }
     if (typeof patch.monthKey === 'string') { fields.push('month_key = ?'); vals.push(patch.monthKey); }
     if (fields.length) {
@@ -381,6 +475,157 @@ module.exports = {
     const out = { pending: 0, done: 0, failed: 0 };
     rows.forEach((r) => { out[r.status] = r.n; });
     return out;
+  },
+  // ---- License Hub (1.6.0) ----
+  // License đang hoạt động (revoked=0) mới nhất cho (email, product).
+  findActiveLicenseByEmail(email, product) {
+    const row = db.prepare(
+      'SELECT * FROM licenses WHERE email = ? AND product = ? AND revoked = 0 ORDER BY id DESC LIMIT 1'
+    ).get(email || '', product || 'doc-helper');
+    return row ? rowToLicense(rollMonthIfNeeded(row)) : null;
+  },
+  findLicenseById(id) {
+    const row = db.prepare('SELECT * FROM licenses WHERE id = ?').get(id);
+    return row ? rowToLicense(rollMonthIfNeeded(row)) : null;
+  },
+  findLicenseByFbadsUsername(username) {
+    if (!username) return null;
+    const row = db.prepare(
+      'SELECT * FROM licenses WHERE fbads_username = ? ORDER BY id DESC LIMIT 1'
+    ).get(username);
+    return row ? rowToLicense(row) : null;
+  },
+  // Danh sách (email|product) đang hoạt động — dùng để validate bulk.
+  listActiveEntitlementKeys() {
+    const rows = db.prepare(
+      "SELECT email, product FROM licenses WHERE revoked = 0 AND email <> ''"
+    ).all();
+    return new Set(rows.map((r) => r.email + '|' + r.product));
+  },
+  listFbadsUsernames() {
+    const rows = db.prepare(
+      "SELECT fbads_username FROM licenses WHERE fbads_username <> ''"
+    ).all();
+    return new Set(rows.map((r) => String(r.fbads_username).toLowerCase()));
+  },
+  // Danh tính trung tâm: 1 email = 1 hub_account.
+  upsertHubAccount(email, { name, zalo, note } = {}) {
+    const now = Date.now();
+    const existing = db.prepare('SELECT * FROM hub_accounts WHERE email = ?').get(email);
+    if (existing) {
+      db.prepare(
+        'UPDATE hub_accounts SET name = ?, zalo = ?, note = ?, updated_at = ? WHERE email = ?'
+      ).run(
+        typeof name === 'string' && name ? name : existing.name,
+        typeof zalo === 'string' ? zalo : (existing.zalo || ''),
+        typeof note === 'string' ? note : (existing.note || ''),
+        now, email
+      );
+    } else {
+      db.prepare(
+        'INSERT INTO hub_accounts (email, name, zalo, note, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)'
+      ).run(email, name || '', zalo || '', note || '', now, now);
+    }
+    return db.prepare('SELECT * FROM hub_accounts WHERE email = ?').get(email);
+  },
+  getHubAccount(email) {
+    return db.prepare('SELECT * FROM hub_accounts WHERE email = ?').get(email || '') || null;
+  },
+  // ---- Bulk jobs ----
+  createBulkJob({ createdBy, totalRows, okRows, errorRows, skippedRows, inputHash, options, rows }) {
+    const now = Date.now();
+    const r = db.prepare(
+      'INSERT INTO bulk_jobs (created_by, created_at, status, total_rows, ok_rows, error_rows, skipped_rows, input_hash, options_json, result_summary_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+    ).run(createdBy || '', now, 'dry_run', totalRows || 0, okRows || 0, errorRows || 0, skippedRows || 0, inputHash || '', JSON.stringify(options || {}), '{}');
+    const jobId = Number(r.lastInsertRowid);
+    if (Array.isArray(rows)) {
+      for (const row of rows) {
+        db.prepare(
+          'INSERT INTO bulk_job_rows (job_id, row_no, email, name, products_json, roles_json, status, error_code, error_message, created_license_ids_json, row_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+        ).run(jobId, row.rowNo || 0, row.email || '', row.name || '', JSON.stringify(row.products || []), JSON.stringify(row.roles || {}), row.status || 'pending', row.errorCode || '', row.errorMessage || '', JSON.stringify(row.createdLicenseIds || []), JSON.stringify(row.rowJson || {}), now);
+      }
+    }
+    return this.getBulkJob(jobId);
+  },
+  getBulkJob(id) {
+    const row = db.prepare('SELECT * FROM bulk_jobs WHERE id = ?').get(id);
+    if (!row) return null;
+    return {
+      id: row.id, createdBy: row.created_by, createdAt: row.created_at, status: row.status,
+      totalRows: row.total_rows, okRows: row.ok_rows, errorRows: row.error_rows,
+      skippedRows: row.skipped_rows, inputHash: row.input_hash,
+      options: JSON.parse(row.options_json || '{}'),
+      resultSummary: JSON.parse(row.result_summary_json || '{}'),
+      rows: this.listBulkJobRows(row.id),
+    };
+  },
+  listBulkJobs(limit) {
+    const n = Number.isFinite(limit) && limit > 0 && limit <= 200 ? Math.floor(limit) : 50;
+    const rows = db.prepare('SELECT * FROM bulk_jobs ORDER BY id DESC LIMIT ?').all(n);
+    return rows.map((row) => ({
+      id: row.id, createdBy: row.created_by, createdAt: row.created_at, status: row.status,
+      totalRows: row.total_rows, okRows: row.ok_rows, errorRows: row.error_rows,
+      skippedRows: row.skipped_rows, inputHash: row.input_hash,
+      options: JSON.parse(row.options_json || '{}'),
+      resultSummary: JSON.parse(row.result_summary_json || '{}'),
+    }));
+  },
+  updateBulkJob(id, { status, okRows, errorRows, skippedRows, resultSummary }) {
+    const fields = [];
+    const vals = [];
+    if (typeof status === 'string') { fields.push('status = ?'); vals.push(status); }
+    if (Number.isFinite(okRows)) { fields.push('ok_rows = ?'); vals.push(okRows); }
+    if (Number.isFinite(errorRows)) { fields.push('error_rows = ?'); vals.push(errorRows); }
+    if (Number.isFinite(skippedRows)) { fields.push('skipped_rows = ?'); vals.push(skippedRows); }
+    if (resultSummary !== undefined) { fields.push('result_summary_json = ?'); vals.push(JSON.stringify(resultSummary)); }
+    if (fields.length) {
+      vals.push(id);
+      db.prepare(`UPDATE bulk_jobs SET ${fields.join(', ')} WHERE id = ?`).run(...vals);
+    }
+    return this.getBulkJob(id);
+  },
+  listBulkJobRows(jobId) {
+    const rows = db.prepare('SELECT * FROM bulk_job_rows WHERE job_id = ? ORDER BY row_no ASC').all(jobId);
+    return rows.map((r) => ({
+      id: r.id, jobId: r.job_id, rowNo: r.row_no, email: r.email, name: r.name,
+      products: JSON.parse(r.products_json || '[]'),
+      roles: JSON.parse(r.roles_json || '{}'),
+      status: r.status, errorCode: r.error_code || '', errorMessage: r.error_message || '',
+      createdLicenseIds: JSON.parse(r.created_license_ids_json || '[]'),
+      rowJson: JSON.parse(r.row_json || '{}'),
+      createdAt: r.created_at,
+    }));
+  },
+  updateBulkJobRow(id, { status, errorCode, errorMessage, createdLicenseIds }) {
+    const fields = [];
+    const vals = [];
+    if (typeof status === 'string') { fields.push('status = ?'); vals.push(status); }
+    if (errorCode !== undefined) { fields.push('error_code = ?'); vals.push(errorCode || ''); }
+    if (errorMessage !== undefined) { fields.push('error_message = ?'); vals.push(errorMessage || ''); }
+    if (createdLicenseIds !== undefined) { fields.push('created_license_ids_json = ?'); vals.push(JSON.stringify(createdLicenseIds)); }
+    if (fields.length) {
+      vals.push(id);
+      db.prepare(`UPDATE bulk_job_rows SET ${fields.join(', ')} WHERE id = ?`).run(...vals);
+    }
+  },
+  // ---- Audit (không ghi mật khẩu/secret/key gốc) ----
+  audit({ actor, action, email, product, licenseId, jobId, detail, ip }) {
+    const r = db.prepare(
+      'INSERT INTO hub_audit (actor, action, email, product, license_id, job_id, detail_json, ip, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+    ).run(actor || '', action, email || '', product || '', licenseId || null, jobId || null, JSON.stringify(detail || {}), ip || '', Date.now());
+    return Number(r.lastInsertRowid);
+  },
+  listAudit({ licenseId, jobId, limit } = {}) {
+    const n = Number.isFinite(limit) && limit > 0 && limit <= 500 ? Math.floor(limit) : 100;
+    let rows;
+    if (licenseId) rows = db.prepare('SELECT * FROM hub_audit WHERE license_id = ? ORDER BY id DESC LIMIT ?').all(licenseId, n);
+    else if (jobId) rows = db.prepare('SELECT * FROM hub_audit WHERE job_id = ? ORDER BY id DESC LIMIT ?').all(jobId, n);
+    else rows = db.prepare('SELECT * FROM hub_audit ORDER BY id DESC LIMIT ?').all(n);
+    return rows.map((r) => ({
+      id: r.id, actor: r.actor, action: r.action, email: r.email || '', product: r.product || '',
+      licenseId: r.license_id, jobId: r.job_id,
+      detail: JSON.parse(r.detail_json || '{}'), ip: r.ip || '', createdAt: r.created_at,
+    }));
   },
   currentMonthKey,
   rollMonthIfNeeded

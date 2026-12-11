@@ -1,4 +1,4 @@
-// Doc Helper License Server 1.5.0 — server.js
+// Doc Helper License Server 1.6.0 — server.js
 // Express + SQLite (node:sqlite). Chạy: npm install && npm start.
 // Deploy: Hostinger Business, Web App Node.js 24, Application root là thư
 // mục gốc repo (xem README_DEPLOY.md).
@@ -11,6 +11,13 @@
 // Zalo, ghi chú, hạn dùng, số thiết bị tối đa; lúc tạo cũng nhập được số
 // Zalo); đăng nhập quản trị có rate-limit (mặc định 10 lần / 10 phút / IP)
 // để mật khẩu yếu khó bị dò.
+// 1.6.0: LICENSE HUB cho DigiMar / FBADS / DMOS / appos (xem
+// README_SERVER.md + ke-hoach-tich-hop-license-hub.md): product mới,
+// cột entitlement trên licenses, bảng hub_accounts / bulk_jobs /
+// bulk_job_rows / hub_audit, POST /api/entitlements/verify(+verify-many)
+// server-to-server bằng client secret riêng, admin CRUD entitlements,
+// bulk dry-run/commit/jobs + tab "Cấp hàng loạt" trên /admin.
+// Endpoint cũ /api/verify (doc-helper) và /api/flow/* không đổi.
 // 1.5.0: HÀNG ĐỢI MUSE cho Blueberry Flow v0.2.3 (xem README_SERVER.md):
 // bảng muse_tasks + POST /api/flow/muse-tasks, GET /api/flow/muse-tasks/:id,
 // GET /api/flow/muse-tasks?status=pending, POST /api/flow/muse-tasks/:id/result.
@@ -28,7 +35,8 @@ const crypto = require('node:crypto');
 const express = require('express');
 const path = require('node:path');
 const db = require('./src/db');
-const { normalizeKey, isValidKeyFormat, hashKey, makeLicense, normalizeEmail, isValidEmail, makeEmailLicense, isUnlimitedExpiry, daysRemaining, isUnlimitedDevices, UNLIMITED_EXPIRES_AT, FLOW_PLANS, isValidFlowPlan, makeFlowEmailLicense } = require('./src/keys');
+const { normalizeKey, isValidKeyFormat, hashKey, makeLicense, normalizeEmail, isValidEmail, makeEmailLicense, isUnlimitedExpiry, daysRemaining, isUnlimitedDevices, UNLIMITED_EXPIRES_AT, FLOW_PLANS, isValidFlowPlan, makeFlowEmailLicense, HUB_PRODUCTS, HUB_APP_PRODUCTS, HUB_ROLES, isValidHubProduct, isValidHubAppProduct, isValidHubRole, isValidFbadsUsername, isValidRoleForProduct, parseClientSecrets } = require('./src/keys');
+const { BULK_MAX_ROWS, HUB_BULK_PRODUCTS, hashInput, parseBulkCsv, validateBulkRow, dmosCsv, sampleBulkCsv } = require('./src/hub');
 
 const PORT = process.env.PORT || 3001;
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || '';
@@ -42,7 +50,7 @@ const IS_PROD = process.env.NODE_ENV === 'production';
 // popup của Blueberry tải bản mới. Cách phát hành bản Blueberry mới:
 // tăng version trong manifest → đóng ZIP → copy ZIP vào thư mục
 // downloads/ → sửa latest-blueberry.json → redeploy server.
-const VERSION = '1.5.0';
+const VERSION = '1.6.0';
 
 const app = express();
 app.use(express.json({ limit: '512kb' })); // 512kb: kết quả Muse trả về có thể dài (prompt + upstream + bài trả lời)
@@ -190,6 +198,54 @@ function flowConsumeRateLimit(req, res, next) {
   flowConsumeIpHits.set(ip, list);
   next();
 }
+
+// ---------- License Hub (1.6.0): auth server-to-server + rate-limit ----------
+// Mỗi client (DigiMar, FBADS, ...) có secret riêng trong env
+// LICENSE_CLIENT_SECRETS (JSON hoặc "id:secret,id:secret"). Secret không
+// bao giờ xuất hiện trong response/log. Chưa cấu hình secret nào thì
+// endpoint entitlements trả 503 (fail-closed) thay vì cho qua.
+const CLIENT_SECRETS = parseClientSecrets(process.env.LICENSE_CLIENT_SECRETS || '');
+function clientAuth(req, res, next) {
+  if (!Object.keys(CLIENT_SECRETS).length) {
+    return res.status(503).json({ ok: false, error: 'client_auth_not_configured' });
+  }
+  const m = /^Bearer\s+(.+)$/.exec(String(req.headers.authorization || ''));
+  const presented = m ? m[1].trim() : '';
+  if (!presented) return res.status(401).json({ ok: false, error: 'unauthorized_client' });
+  const presentedBuf = Buffer.from(presented);
+  for (const [clientId, secret] of Object.entries(CLIENT_SECRETS)) {
+    const secretBuf = Buffer.from(secret);
+    if (presentedBuf.length === secretBuf.length && crypto.timingSafeEqual(presentedBuf, secretBuf)) {
+      req.clientId = clientId;
+      return next();
+    }
+  }
+  return res.status(401).json({ ok: false, error: 'unauthorized_client' });
+}
+
+// Rate-limit chung dạng (max, window, keyFn). Dùng cho entitlements + bulk.
+function makeRateLimiter(max, windowMs, keyFn) {
+  const hits = new Map();
+  return (req, res, next) => {
+    const now = Date.now();
+    const key = keyFn(req);
+    const list = (hits.get(key) || []).filter((t) => now - t < windowMs);
+    if (list.length >= max) {
+      return res.status(429).json({ ok: false, error: 'rate_limited', retryAfterSeconds: Math.ceil(windowMs / 1000) });
+    }
+    list.push(now);
+    hits.set(key, list);
+    next();
+  };
+}
+const ENT_VERIFY_MAX = Number(process.env.ENT_VERIFY_RATE_LIMIT_MAX) || 30;
+const ENT_VERIFY_WINDOW_MS = Number(process.env.ENT_VERIFY_RATE_LIMIT_WINDOW_MS) || 10 * 60 * 1000;
+const entVerifyRateLimit = makeRateLimiter(ENT_VERIFY_MAX, ENT_VERIFY_WINDOW_MS,
+  (req) => 'ent:' + normalizeEmail(typeof req.body?.email === 'string' ? req.body.email : '') + ':' + String(req.body?.product || ''));
+const entVerifyIpRateLimit = makeRateLimiter(600, ENT_VERIFY_WINDOW_MS, (req) => 'ent-ip:' + (req.ip || 'unknown'));
+const entVerifyManyRateLimit = makeRateLimiter(10, 10 * 60 * 1000, (req) => 'ent-many:' + (req.clientId || 'unknown'));
+const bulkDryRunRateLimit = makeRateLimiter(Number(process.env.BULK_DRYRUN_RATE_LIMIT_MAX) || 20, 60 * 60 * 1000, (req) => 'bulk-dry:' + (req.ip || 'unknown'));
+const bulkCommitRateLimit = makeRateLimiter(Number(process.env.BULK_COMMIT_RATE_LIMIT_MAX) || 5, 60 * 60 * 1000, (req) => 'bulk-commit:' + (req.ip || 'unknown'));
 
 // ---------- Trang trạng thái + trang quản trị ----------
 app.get('/', (req, res) => {
@@ -377,6 +433,82 @@ app.post('/api/flow/consume', flowConsumeRateLimit, (req, res) => {
     return res.json({ ok: true, valid: false, reason: result.reason, plan: lic.plan, monthlyQuota: lic.monthlyQuota, usedThisMonth: result.license ? result.license.usedThisMonth : lic.usedThisMonth, remaining: result.remaining !== undefined ? result.remaining : null, monthKey: lic.monthKey });
   }
   return res.json({ ok: true, valid: true, plan: result.license.plan, monthlyQuota: result.license.monthlyQuota, usedThisMonth: result.license.usedThisMonth, remaining: result.remaining, monthKey: result.license.monthKey });
+});
+
+// ---------- License Hub: verify entitlement chung (1.6.0) ----------
+// Server-to-server: client gửi Authorization: Bearer <client-secret>.
+// Chỉ phục vụ product học tập (digimar/fbads/dmos/appos); Doc Helper dùng
+// /api/verify cũ, Flow dùng /api/flow/* — không đổi.
+// POST /api/entitlements/verify {email, product, deviceId?}
+//   valid -> {ok, valid:true, product, email, role, cohortId, cohortName,
+//             expiresAt(+ISO), daysRemaining, unlimitedTime,
+//             unlimitedDevices, deviceCount, maxDevices, fbadsUsername}
+//   không hợp lệ -> {ok, valid:false, reason:
+//             no_entitlement | revoked | expired | device_limit}
+// POST /api/entitlements/verify-many {email, products:[...max 10]}
+//   -> {ok, email, entitlements:{product: {valid, reason?, role?, ...}}}
+function entitlementResult(lic, product, email, deviceId) {
+  if (!lic) return { ok: true, valid: false, reason: 'no_entitlement', product, email };
+  if (lic.revoked) {
+    return { ok: true, valid: false, reason: 'revoked', product, email, expiresAt: lic.expiresAt };
+  }
+  if (lic.expiresAt <= Date.now()) {
+    return { ok: true, valid: false, reason: 'expired', product, email, expiresAt: lic.expiresAt };
+  }
+  let deviceCount = null;
+  if (deviceId) {
+    const touch = db.touchDeviceByLicenseId(lic.id, deviceId);
+    if (!touch.ok && touch.reason === 'device_limit') {
+      return { ok: true, valid: false, reason: 'device_limit', product, email, expiresAt: lic.expiresAt, deviceCount: touch.deviceCount, maxDevices: lic.maxDevices };
+    }
+    deviceCount = touch.deviceCount;
+  }
+  const unlimitedTime = isUnlimitedExpiry(lic.expiresAt);
+  const unlimitedDevices = isUnlimitedDevices(lic.maxDevices);
+  return {
+    ok: true, valid: true, product, email,
+    role: lic.role, cohortId: lic.cohortId, cohortName: lic.cohortName,
+    expiresAt: unlimitedTime ? null : lic.expiresAt,
+    expiresAtISO: unlimitedTime ? null : new Date(lic.expiresAt).toISOString(),
+    daysRemaining: daysRemaining(lic.expiresAt),
+    unlimitedTime, unlimitedDevices,
+    deviceCount, maxDevices: lic.maxDevices,
+    fbadsUsername: lic.fbadsUsername || ''
+  };
+}
+
+app.post('/api/entitlements/verify', clientAuth, entVerifyRateLimit, entVerifyIpRateLimit, (req, res) => {
+  const rawEmail = typeof req.body?.email === 'string' ? req.body.email : '';
+  const product = typeof req.body?.product === 'string' ? req.body.product.trim() : '';
+  if (!isValidEmail(rawEmail)) return res.status(400).json({ ok: false, error: 'bad_email' });
+  if (!isValidHubAppProduct(product)) {
+    return res.status(400).json({ ok: false, error: 'bad_product', detail: 'product phải là digimar | fbads | dmos | appos (Doc Helper dùng /api/verify, Flow dùng /api/flow/verify)' });
+  }
+  const email = normalizeEmail(rawEmail);
+  const deviceId = cleanDeviceId(req);
+  const lic = db.findLicenseByEmail(email, product);
+  return res.json(entitlementResult(lic, product, email, deviceId));
+});
+
+app.post('/api/entitlements/verify-many', clientAuth, entVerifyManyRateLimit, (req, res) => {
+  const rawEmail = typeof req.body?.email === 'string' ? req.body.email : '';
+  const products = Array.isArray(req.body?.products) ? req.body.products : [];
+  if (!isValidEmail(rawEmail)) return res.status(400).json({ ok: false, error: 'bad_email' });
+  if (!products.length || products.length > 10) {
+    return res.status(400).json({ ok: false, error: 'bad_products', detail: 'products là mảng 1–10 product' });
+  }
+  const email = normalizeEmail(rawEmail);
+  const deviceId = cleanDeviceId(req);
+  const entitlements = {};
+  for (const p of products) {
+    const product = String(p || '').trim();
+    if (!isValidHubAppProduct(product)) {
+      entitlements[product || '?'] = { valid: false, reason: 'invalid_product' };
+      continue;
+    }
+    entitlements[product] = entitlementResult(db.findLicenseByEmail(email, product), product, email, deviceId);
+  }
+  return res.json({ ok: true, email, entitlements });
 });
 
 // ---------- Hàng đợi Muse (1.5.0, Blueberry Flow v0.2.3) ----------
@@ -708,6 +840,492 @@ app.get('/api/admin/flow/usage', requireAdmin, (req, res) => {
   const licenseId = req.query.licenseId ? Number(req.query.licenseId) : null;
   const limit = req.query.limit ? Number(req.query.limit) : 100;
   res.json({ ok: true, usage: db.listFlowUsage(Number.isFinite(licenseId) ? licenseId : null, limit) });
+});
+
+// ---------- License Hub: admin entitlements + bulk (1.6.0) ----------
+// Tất cả endpoint dưới đây yêu cầu admin auth + same-origin (như admin cũ).
+// Không nhận/lưu/trả mật khẩu plaintext ở bất kỳ đâu.
+function expiresAtFromDays(days) {
+  const d = Number.isFinite(days) ? Math.floor(days) : 30;
+  return d === 0 ? UNLIMITED_EXPIRES_AT : Date.now() + Math.max(1, d) * 24 * 60 * 60 * 1000;
+}
+function hubIp(req) { return req.ip || req.socket?.remoteAddress || ''; }
+
+// GET /api/admin/entitlements?product=&email=&status=&limit=&offset=
+// Mặc định chỉ product học tập (digimar/fbads/dmos/appos); truyền product
+// cụ thể để lọc 1 product. status: active | expired | revoked.
+app.get('/api/admin/entitlements', requireAdmin, (req, res) => {
+  const product = typeof req.query.product === 'string' && req.query.product ? req.query.product.trim() : '';
+  if (product && !isValidHubProduct(product)) return res.status(400).json({ ok: false, error: 'bad_product' });
+  const emailQ = typeof req.query.email === 'string' ? req.query.email.trim().toLowerCase() : '';
+  const status = typeof req.query.status === 'string' ? req.query.status.trim() : '';
+  const limit = req.query.limit ? Number(req.query.limit) : 100;
+  const offset = req.query.offset ? Number(req.query.offset) : 0;
+  const products = product ? [product] : HUB_APP_PRODUCTS;
+  let list = [];
+  for (const p of products) list = list.concat(db.listLicenses(p));
+  list.sort((a, b) => b.id - a.id);
+  if (emailQ) list = list.filter((l) => (l.email || '').toLowerCase().includes(emailQ));
+  if (status === 'active') list = list.filter((l) => !l.revoked && l.expiresAt > Date.now());
+  else if (status === 'expired') list = list.filter((l) => !l.revoked && l.expiresAt <= Date.now());
+  else if (status === 'revoked') list = list.filter((l) => l.revoked);
+  const total = list.length;
+  const n = Number.isFinite(limit) && limit > 0 && limit <= 500 ? Math.floor(limit) : 100;
+  const off = Number.isFinite(offset) && offset >= 0 ? Math.floor(offset) : 0;
+  res.json({ ok: true, total, entitlements: list.slice(off, off + n) });
+});
+
+// POST /api/admin/entitlements — tạo 1 entitlement.
+// Body: {email*, name, product*, role?, cohortId?, cohortName?, days?,
+// maxDevices?, note?, zalo?, fbadsUsername?, bundleId?}
+app.post('/api/admin/entitlements', requireAdmin, sameOrigin, (req, res) => {
+  const rawEmail = typeof req.body?.email === 'string' ? req.body.email : '';
+  if (!isValidEmail(rawEmail)) return res.status(400).json({ ok: false, error: 'bad_email' });
+  const email = normalizeEmail(rawEmail);
+  const product = typeof req.body?.product === 'string' ? req.body.product.trim() : '';
+  if (!isValidHubAppProduct(product)) return res.status(400).json({ ok: false, error: 'bad_product' });
+  const role = typeof req.body?.role === 'string' && req.body.role ? req.body.role.toLowerCase() : 'student';
+  if (!isValidRoleForProduct(role, product)) {
+    return res.status(400).json({ ok: false, error: 'bad_role', detail: product === 'fbads' ? 'FBADS chỉ có teacher là cao nhất.' : 'Role phải là student | teacher | admin.' });
+  }
+  const days = req.body?.days === undefined ? 30 : Number(req.body.days);
+  if (!Number.isFinite(days) || days < 0 || days > 3650) return res.status(400).json({ ok: false, error: 'bad_days' });
+  const maxDevices = req.body?.maxDevices === undefined ? 2 : Number(req.body.maxDevices);
+  if (!Number.isFinite(maxDevices) || maxDevices < 0 || maxDevices > 20) return res.status(400).json({ ok: false, error: 'bad_max_devices' });
+  const zalo = sanitizeZalo(req.body?.zalo);
+  if (zalo === null) return res.status(400).json({ ok: false, error: 'bad_zalo' });
+  const fbadsUsername = typeof req.body?.fbadsUsername === 'string' ? req.body.fbadsUsername.trim() : '';
+  if (product === 'fbads' && fbadsUsername) {
+    if (!isValidFbadsUsername(fbadsUsername)) return res.status(400).json({ ok: false, error: 'bad_fbads_username' });
+    const taken = db.findLicenseByFbadsUsername(fbadsUsername);
+    if (taken && !taken.revoked) return res.status(409).json({ ok: false, error: 'fbads_username_taken', license: taken });
+  }
+  if (product !== 'fbads' && fbadsUsername) return res.status(400).json({ ok: false, error: 'bad_fbads_username', detail: 'fbadsUsername chỉ dùng cho product fbads.' });
+  const existing = db.findActiveLicenseByEmail(email, product);
+  if (existing) return res.status(409).json({ ok: false, error: 'entitlement_exists', license: existing });
+  const name = typeof req.body?.name === 'string' ? req.body.name.trim().slice(0, 200) : '';
+  const note = typeof req.body?.note === 'string' ? req.body.note.slice(0, 200) : '';
+  const cohortId = typeof req.body?.cohortId === 'string' ? req.body.cohortId.trim().slice(0, 120) : '';
+  const cohortName = typeof req.body?.cohortName === 'string' ? req.body.cohortName.trim().slice(0, 120) : (typeof req.body?.cohort === 'string' ? req.body.cohort.trim().slice(0, 120) : '');
+  const bundleId = typeof req.body?.bundleId === 'string' ? req.body.bundleId.trim().slice(0, 120) : '';
+  const lic = makeEmailLicense({ days: Math.floor(days), note, maxDevices: Math.floor(maxDevices), email });
+  let saved;
+  try {
+    saved = db.createLicense({
+      keyHash: lic.keyHash, prefix: lic.prefix, note: lic.note,
+      expiresAt: lic.expiresAt, maxDevices: lic.maxDevices, email: lic.email, zalo,
+      product, role, cohortId, cohortName: cohortName || cohortId, fbadsUsername, source: 'manual', bundleId
+    });
+  } catch (e) {
+    if (String(e.message || '').includes('UNIQUE constraint')) {
+      return res.status(409).json({ ok: false, error: 'entitlement_exists' });
+    }
+    throw e;
+  }
+  db.upsertHubAccount(email, { name, zalo, note });
+  db.audit({ actor: 'admin', action: 'entitlement.create', email, product, licenseId: saved.id, detail: { role, cohortId }, ip: hubIp(req) });
+  res.json({ ok: true, license: saved });
+});
+
+function loadHubEntitlement(req, res) {
+  const id = Number(req.params.id);
+  if (!Number.isFinite(id)) { res.status(400).json({ ok: false, error: 'bad_id' }); return null; }
+  const lic = db.findLicenseById(id);
+  if (!lic || !isValidHubAppProduct(lic.product)) { res.status(404).json({ ok: false, error: 'not_found' }); return null; }
+  return lic;
+}
+
+// PATCH /api/admin/entitlements/:id — sửa role/cohort/hạn/thiết bị/ghi chú/
+// Zalo/username FBADS. {revoked:true|false} để khóa/mở.
+app.patch('/api/admin/entitlements/:id', requireAdmin, sameOrigin, (req, res) => {
+  const lic = loadHubEntitlement(req, res);
+  if (!lic) return;
+  const patch = {};
+  if (typeof req.body?.role === 'string' && req.body.role) {
+    const role = req.body.role.toLowerCase();
+    if (!isValidRoleForProduct(role, lic.product)) return res.status(400).json({ ok: false, error: 'bad_role' });
+    patch.role = role;
+  }
+  if (typeof req.body?.cohortId === 'string') patch.cohortId = req.body.cohortId.trim().slice(0, 120);
+  if (typeof req.body?.cohortName === 'string') patch.cohortName = req.body.cohortName.trim().slice(0, 120);
+  else if (typeof req.body?.cohort === 'string') patch.cohortName = req.body.cohort.trim().slice(0, 120);
+  if (req.body?.fbadsUsername !== undefined) {
+    const u = typeof req.body.fbadsUsername === 'string' ? req.body.fbadsUsername.trim() : '';
+    if (lic.product !== 'fbads' && u) return res.status(400).json({ ok: false, error: 'bad_fbads_username' });
+    if (u && !isValidFbadsUsername(u)) return res.status(400).json({ ok: false, error: 'bad_fbads_username' });
+    if (u) {
+      const taken = db.findLicenseByFbadsUsername(u);
+      if (taken && taken.id !== lic.id && !taken.revoked) return res.status(409).json({ ok: false, error: 'fbads_username_taken' });
+    }
+    patch.fbadsUsername = u;
+  }
+  if (req.body?.zalo !== undefined) {
+    const z = sanitizeZalo(req.body.zalo);
+    if (z === null) return res.status(400).json({ ok: false, error: 'bad_zalo' });
+    patch.zalo = z;
+  }
+  if (typeof req.body?.note === 'string') patch.note = req.body.note.slice(0, 200);
+  if (req.body?.maxDevices !== undefined) {
+    const md = Number(req.body.maxDevices);
+    if (!Number.isFinite(md) || md < 0 || md > 20) return res.status(400).json({ ok: false, error: 'bad_max_devices' });
+    patch.maxDevices = Math.floor(md);
+  }
+  if (req.body?.unlimitedTime === true) patch.expiresAt = UNLIMITED_EXPIRES_AT;
+  else if (typeof req.body?.expiresAtISO === 'string' && req.body.expiresAtISO) {
+    const ms = Date.parse(req.body.expiresAtISO + 'T23:59:59.999+07:00');
+    if (!Number.isFinite(ms)) return res.status(400).json({ ok: false, error: 'bad_expiry' });
+    patch.expiresAt = ms;
+  } else if (req.body?.days !== undefined) {
+    const d = Number(req.body.days);
+    if (!Number.isFinite(d) || d < 0 || d > 3650) return res.status(400).json({ ok: false, error: 'bad_days' });
+    patch.expiresAt = expiresAtFromDays(d);
+  }
+  const updated = db.updateLicense(lic.id, patch);
+  if (req.body?.revoked === true || req.body?.revoked === false) {
+    db.revokeLicense(lic.id, req.body.revoked);
+  }
+  const finalLic = db.findLicenseById(lic.id);
+  db.audit({ actor: 'admin', action: 'entitlement.update', email: lic.email, product: lic.product, licenseId: lic.id, detail: { patch: Object.keys(patch), revoked: req.body?.revoked }, ip: hubIp(req) });
+  res.json({ ok: true, license: finalLic || updated });
+});
+
+app.post('/api/admin/entitlements/:id/revoke', requireAdmin, sameOrigin, (req, res) => {
+  const lic = loadHubEntitlement(req, res);
+  if (!lic) return;
+  db.revokeLicense(lic.id, true);
+  db.audit({ actor: 'admin', action: 'entitlement.revoke', email: lic.email, product: lic.product, licenseId: lic.id, ip: hubIp(req) });
+  res.json({ ok: true });
+});
+
+app.post('/api/admin/entitlements/:id/restore', requireAdmin, sameOrigin, (req, res) => {
+  const lic = loadHubEntitlement(req, res);
+  if (!lic) return;
+  db.revokeLicense(lic.id, false);
+  db.audit({ actor: 'admin', action: 'entitlement.restore', email: lic.email, product: lic.product, licenseId: lic.id, ip: hubIp(req) });
+  res.json({ ok: true });
+});
+
+app.delete('/api/admin/entitlements/:id', requireAdmin, sameOrigin, (req, res) => {
+  const lic = loadHubEntitlement(req, res);
+  if (!lic) return;
+  db.deleteLicense(lic.id);
+  db.audit({ actor: 'admin', action: 'entitlement.delete', email: lic.email, product: lic.product, licenseId: lic.id, ip: hubIp(req) });
+  res.json({ ok: true });
+});
+
+app.get('/api/admin/entitlements/:id/audit', requireAdmin, (req, res) => {
+  const lic = loadHubEntitlement(req, res);
+  if (!lic) return;
+  res.json({ ok: true, audit: db.listAudit({ licenseId: lic.id, limit: 100 }) });
+});
+
+// ---------- Bulk: dry-run / commit / jobs (1.6.0) ----------
+// Nhận rows JSON hoặc CSV text. Tối đa 500 rows/job. Không ghi DB ở
+// dry-run ngoài việc lưu job + rows preview để commit tham chiếu jobId.
+// Cột password trong file DMOS cũ (nếu có) bị bỏ qua, không lưu/log.
+function bulkRowsFromBody(req) {
+  if (typeof req.body?.csv === 'string' && req.body.csv.trim()) {
+    const parsed = parseBulkCsv(req.body.csv);
+    return { rows: parsed.rows, passwordIgnored: parsed.passwordIgnored, parseErrors: parsed.errors };
+  }
+  if (Array.isArray(req.body?.rows)) {
+    const rows = req.body.rows.map((r, i) => {
+      const apps = Array.isArray(r.apps)
+        ? r.apps
+        : String(r.apps || '').split(/[;,]/).map((a) => a.trim()).filter(Boolean);
+      const roles = {};
+      if (r.roles && typeof r.roles === 'object') Object.assign(roles, r.roles);
+      for (const p of ['digimar', 'fbads', 'dmos', 'appos']) {
+        if (typeof r[p + '_role'] === 'string' && r[p + '_role']) roles[p] = r[p + '_role'];
+      }
+      if (typeof r.role === 'string' && r.role) {
+        for (const p of apps) if (!roles[p]) roles[p] = r.role;
+      }
+      return {
+        rowNo: i + 2,
+        name: typeof r.name === 'string' ? r.name : '',
+        email: typeof r.email === 'string' ? r.email : '',
+        apps, roles,
+        fbadsUsername: typeof r.fbadsUsername === 'string' ? r.fbadsUsername : (typeof r.fbads_username === 'string' ? r.fbads_username : ''),
+        cohort: typeof r.cohort === 'string' ? r.cohort : '',
+        cohortId: typeof r.cohortId === 'string' ? r.cohortId : (typeof r.cohort_id === 'string' ? r.cohort_id : ''),
+        expiresDays: r.expiresDays !== undefined ? Number(r.expiresDays) : (r.expires_days !== undefined ? Number(r.expires_days) : undefined),
+        maxDevices: r.maxDevices !== undefined ? Number(r.maxDevices) : (r.max_devices !== undefined ? Number(r.max_devices) : undefined),
+        note: typeof r.note === 'string' ? r.note : '',
+        zalo: typeof r.zalo === 'string' ? r.zalo : '',
+      };
+    });
+    return { rows, passwordIgnored: req.body.rows.some((r) => r && r.password !== undefined), parseErrors: [] };
+  }
+  return { rows: null, passwordIgnored: false, parseErrors: [{ code: 'bad_input', message: 'Gửi {rows:[...]} hoặc {csv:"..."}' }] };
+}
+
+function bulkOptionsFromBody(req) {
+  const o = (req.body && typeof req.body.options === 'object' && req.body.options) || {};
+  return {
+    days: o.days === undefined ? 30 : Number(o.days),
+    maxDevices: o.maxDevices === undefined ? 2 : Number(o.maxDevices),
+    cohort: typeof o.cohort === 'string' ? o.cohort.trim().slice(0, 120) : '',
+    updateExisting: o.updateExisting === true,
+    bundleId: typeof o.bundleId === 'string' ? o.bundleId.trim().slice(0, 120) : '',
+  };
+}
+
+function runBulkValidation(rawRows, options) {
+  const ctx = {
+    existingActive: db.listActiveEntitlementKeys(),
+    existingUsernames: db.listFbadsUsernames(),
+    fileSeen: new Set(),
+    takenUsernames: new Set(),
+  };
+  const validated = [];
+  let okRows = 0, errorRows = 0, skippedRows = 0;
+  for (const raw of rawRows) {
+    const input = { ...raw };
+    if (input.expiresDays === undefined && Number.isFinite(options.days)) input.expiresDays = options.days;
+    if (input.maxDevices === undefined && Number.isFinite(options.maxDevices)) input.maxDevices = options.maxDevices;
+    if (!input.cohort && options.cohort) { input.cohort = options.cohort; input.cohortId = options.cohort; }
+    const v = validateBulkRow(input, ctx);
+    if (v.status === 'ok') okRows++;
+    else if (v.status === 'skipped') skippedRows++;
+    else errorRows++;
+    validated.push({ ...v, rowNo: raw.rowNo });
+  }
+  return { validated, okRows, errorRows, skippedRows };
+}
+
+function bulkJobRowForDb(v, rowNo) {
+  const r = v.row || {};
+  return {
+    rowNo,
+    email: r.email || '',
+    name: r.name || '',
+    products: Array.isArray(r.apps) ? r.apps : [],
+    roles: r.roles || {},
+    status: v.status === 'ok' ? 'pending' : v.status,
+    errorCode: v.errorCode || '',
+    errorMessage: v.errorMessage || '',
+    createdLicenseIds: [],
+    // Row đã chuẩn hoá đầy đủ — commit từ jobId dùng lại đúng dữ liệu
+    // đã preview (cohort, note, zalo, username FBADS đã gợi ý).
+    rowJson: {
+      name: r.name || '', email: r.email || '', apps: Array.isArray(r.apps) ? r.apps : [],
+      roles: r.roles || {}, fbadsUsername: r.fbadsUsername || '',
+      cohort: r.cohort || '', cohortId: r.cohortId || '',
+      expiresDays: r.expiresDays, maxDevices: r.maxDevices,
+      note: r.note || '', zalo: r.zalo || '',
+    },
+  };
+}
+
+app.post('/api/admin/bulk-licenses/dry-run', requireAdmin, sameOrigin, bulkDryRunRateLimit, (req, res) => {
+  const { rows, passwordIgnored, parseErrors } = bulkRowsFromBody(req);
+  if (!rows) return res.status(400).json({ ok: false, error: 'bad_input', detail: parseErrors[0]?.message });
+  if (!rows.length) return res.status(400).json({ ok: false, error: 'empty_rows' });
+  if (rows.length > BULK_MAX_ROWS) {
+    return res.status(400).json({ ok: false, error: 'too_many_rows', detail: `Tối đa ${BULK_MAX_ROWS} dòng/job — tách file thành nhiều job.` });
+  }
+  const options = bulkOptionsFromBody(req);
+  if (!Number.isFinite(options.days) || options.days < 0 || options.days > 3650) return res.status(400).json({ ok: false, error: 'bad_days' });
+  if (!Number.isFinite(options.maxDevices) || options.maxDevices < 0 || options.maxDevices > 20) return res.status(400).json({ ok: false, error: 'bad_max_devices' });
+  const { validated, okRows, errorRows, skippedRows } = runBulkValidation(rows, options);
+  const inputHash = hashInput(JSON.stringify({ rows, options }));
+  const job = db.createBulkJob({
+    createdBy: 'admin', totalRows: rows.length, okRows, errorRows, skippedRows,
+    inputHash, options, rows: validated.map((v, i) => bulkJobRowForDb(v, rows[i].rowNo || i + 2)),
+  });
+  res.json({
+    ok: true, jobId: job.id, status: 'dry_run',
+    totalRows: rows.length, okRows, errorRows, skippedRows,
+    passwordIgnored,
+    rows: validated.map((v, i) => ({
+      rowNo: rows[i].rowNo || i + 2,
+      name: (v.row || {}).name || rows[i].name || '',
+      email: (v.row || {}).email || '',
+      products: (v.row || {}).apps || [],
+      roles: (v.row || {}).roles || {},
+      fbadsUsername: (v.row || {}).fbadsUsername || '',
+      fbadsUsernameSuggested: !!(v.row || {}).fbadsUsernameSuggested,
+      status: v.status, errorCode: v.errorCode || '', errorMessage: v.errorMessage || '',
+    })),
+  });
+});
+
+// Commit 1 job đã dry-run (jobId) hoặc commit trực tiếp từ rows/CSV.
+// Idempotency: commit lại cùng jobId đã committed -> trả summary cũ,
+// không tạo trùng. Row lỗi không chặn row khác.
+app.post('/api/admin/bulk-licenses/commit', requireAdmin, sameOrigin, bulkCommitRateLimit, (req, res) => {
+  const idempotencyKey = typeof req.headers['idempotency-key'] === 'string' ? req.headers['idempotency-key'].slice(0, 200) : '';
+  let job = null;
+  let options;
+  let validatedRows; // [{rowNo, name, email, products, roles, fbadsUsername, cohort, expiresDays, maxDevices, note, zalo, status, errorCode, errorMessage}]
+  if (req.body?.jobId !== undefined && req.body?.jobId !== null && req.body?.jobId !== '') {
+    const jobId = Number(req.body.jobId);
+    if (!Number.isFinite(jobId)) return res.status(400).json({ ok: false, error: 'bad_job_id' });
+    job = db.getBulkJob(jobId);
+    if (!job) return res.status(404).json({ ok: false, error: 'job_not_found' });
+    if (job.status === 'committed') {
+      return res.json({ ok: true, jobId: job.id, status: 'committed', deduped: true, ...job.resultSummary });
+    }
+    if (job.status !== 'dry_run') return res.status(409).json({ ok: false, error: 'job_not_committable', status: job.status });
+    options = job.options;
+    // Validate lại với DB hiện tại (kể từ dry-run có thể đã có license
+    // mới) — dùng đúng row đã chuẩn hoá + preview ở dry-run. Chỉ validate
+    // lại row đã ok ở dry-run; row lỗi/bỏ qua ở dry-run giữ nguyên verdict
+    // (dữ liệu lỗi như role sai không được "chữa lành" thành ok khi commit).
+    const { validated } = runBulkValidation(
+      job.rows.filter((r) => r.status === 'pending').map((r) => ({
+        rowNo: r.rowNo,
+        name: (r.rowJson || {}).name || r.name,
+        email: (r.rowJson || {}).email || r.email,
+        apps: r.products,
+        roles: r.roles,
+        fbadsUsername: (r.rowJson || {}).fbadsUsername || '',
+        cohort: (r.rowJson || {}).cohort || '',
+        cohortId: (r.rowJson || {}).cohortId || '',
+        expiresDays: (r.rowJson || {}).expiresDays,
+        maxDevices: (r.rowJson || {}).maxDevices,
+        note: (r.rowJson || {}).note || '',
+        zalo: (r.rowJson || {}).zalo || '',
+      })),
+      options
+    );
+    const revalidated = new Map(validated.map((v) => [v.rowNo, v]));
+    validatedRows = job.rows.map((r) => {
+      if (r.status === 'error') {
+        return { status: 'error', errorCode: r.errorCode, errorMessage: r.errorMessage, row: r.rowJson || {}, dbRowId: r.id, rowNo: r.rowNo };
+      }
+      if (r.status === 'skipped') {
+        return { status: 'skipped', errorCode: 'already_exists', errorMessage: r.errorMessage || '', row: r.rowJson || {}, dbRowId: r.id, rowNo: r.rowNo };
+      }
+      const v = revalidated.get(r.rowNo) || { status: 'error', errorCode: 'revalidate_failed', errorMessage: 'Không validate lại được row.', row: r.rowJson || {} };
+      return { ...v, dbRowId: r.id, rowNo: r.rowNo };
+    });
+  } else {
+    const { rows, passwordIgnored, parseErrors } = bulkRowsFromBody(req);
+    if (!rows) return res.status(400).json({ ok: false, error: 'bad_input', detail: parseErrors[0]?.message });
+    if (!rows.length) return res.status(400).json({ ok: false, error: 'empty_rows' });
+    if (rows.length > BULK_MAX_ROWS) return res.status(400).json({ ok: false, error: 'too_many_rows' });
+    options = bulkOptionsFromBody(req);
+    if (!Number.isFinite(options.days) || options.days < 0 || options.days > 3650) return res.status(400).json({ ok: false, error: 'bad_days' });
+    if (!Number.isFinite(options.maxDevices) || options.maxDevices < 0 || options.maxDevices > 20) return res.status(400).json({ ok: false, error: 'bad_max_devices' });
+    const inputHash = hashInput(JSON.stringify({ rows, options, idempotencyKey }));
+    const prior = db.listBulkJobs(200).find((j) => j.inputHash === inputHash && j.status === 'committed');
+    if (prior) {
+      return res.json({ ok: true, jobId: prior.id, status: 'committed', deduped: true, ...prior.resultSummary });
+    }
+    const { validated, okRows, errorRows, skippedRows } = runBulkValidation(rows, options);
+    job = db.createBulkJob({
+      createdBy: 'admin', totalRows: rows.length, okRows, errorRows, skippedRows,
+      inputHash, options, rows: validated.map((v, i) => bulkJobRowForDb(v, rows[i].rowNo || i + 2)),
+    });
+    job = db.getBulkJob(job.id);
+    validatedRows = validated.map((v, i) => ({ ...v, dbRowId: job.rows[i].id, rowNo: job.rows[i].rowNo }));
+    void passwordIgnored;
+  }
+
+  let created = 0, updated = 0, skipped = 0, failed = 0;
+  const errors = [];
+  for (const v of validatedRows) {
+    const r = v.row || {};
+    if (v.status === 'error') {
+      failed++;
+      errors.push({ rowNo: v.rowNo, email: r.email || '', errorCode: v.errorCode, errorMessage: v.errorMessage });
+      db.updateBulkJobRow(v.dbRowId, { status: 'error', errorCode: v.errorCode, errorMessage: v.errorMessage });
+      continue;
+    }
+    if (v.status === 'skipped') {
+      skipped++;
+      db.updateBulkJobRow(v.dbRowId, { status: 'skipped', errorCode: 'already_exists', errorMessage: v.errorMessage || '' });
+      continue;
+    }
+    // status ok: tạo từng product; product nào đã có thì skip riêng.
+    const createdIds = [];
+    let rowFailed = false;
+    let rowSkipped = false;
+    for (const product of r.apps || []) {
+      const existing = db.findActiveLicenseByEmail(r.email, product);
+      if (existing) {
+        if (options.updateExisting) {
+          const patch = { role: (r.roles || {})[product] || 'student' };
+          if (r.cohortId) { patch.cohortId = r.cohortId; patch.cohortName = r.cohort || r.cohortId; }
+          if (Number.isFinite(r.expiresDays)) patch.expiresAt = expiresAtFromDays(r.expiresDays);
+          if (Number.isFinite(r.maxDevices)) patch.maxDevices = r.maxDevices;
+          if (product === 'fbads' && r.fbadsUsername) patch.fbadsUsername = r.fbadsUsername;
+          db.updateLicense(existing.id, patch);
+          updated++;
+          createdIds.push(existing.id);
+          db.audit({ actor: 'admin', action: 'entitlement.update', email: r.email, product, licenseId: existing.id, jobId: job.id, detail: { bulk: true }, ip: hubIp(req) });
+        } else {
+          rowSkipped = true;
+          skipped++;
+        }
+        continue;
+      }
+      try {
+        const lic = makeEmailLicense({
+          days: Number.isFinite(r.expiresDays) ? Math.floor(r.expiresDays) : 30,
+          note: r.note || '', maxDevices: Number.isFinite(r.maxDevices) ? Math.floor(r.maxDevices) : 2, email: r.email,
+        });
+        const saved = db.createLicense({
+          keyHash: lic.keyHash, prefix: lic.prefix, note: lic.note,
+          expiresAt: lic.expiresAt, maxDevices: lic.maxDevices, email: lic.email, zalo: r.zalo || '',
+          product, role: (r.roles || {})[product] || 'student',
+          cohortId: r.cohortId || '', cohortName: r.cohort || r.cohortId || '',
+          fbadsUsername: product === 'fbads' ? (r.fbadsUsername || '') : '',
+          source: 'bulk', jobId: job.id, bundleId: options.bundleId || '',
+        });
+        created++;
+        createdIds.push(saved.id);
+        db.audit({ actor: 'admin', action: 'entitlement.create', email: r.email, product, licenseId: saved.id, jobId: job.id, detail: { bulk: true, role: (r.roles || {})[product] || 'student' }, ip: hubIp(req) });
+      } catch (e) {
+        rowFailed = true;
+        failed++;
+        errors.push({ rowNo: v.rowNo, email: r.email || '', errorCode: 'create_failed', errorMessage: String(e.message || e).slice(0, 200) });
+      }
+    }
+    db.upsertHubAccount(r.email, { name: r.name || '', zalo: r.zalo || '', note: r.note || '' });
+    const rowStatus = rowFailed && !createdIds.length ? 'error' : (createdIds.length && rowSkipped ? 'partial' : (createdIds.length ? 'created' : 'skipped'));
+    db.updateBulkJobRow(v.dbRowId, { status: rowStatus, createdLicenseIds: createdIds });
+  }
+  const summary = { created, updated, skipped, failed, errors, totalRows: job.totalRows };
+  db.updateBulkJob(job.id, { status: 'committed', okRows: created + updated, errorRows: failed, skippedRows: skipped, resultSummary: summary });
+  db.audit({ actor: 'admin', action: 'bulk.commit', email: '', product: '', jobId: job.id, detail: { created, updated, skipped, failed }, ip: hubIp(req) });
+  res.json({ ok: true, jobId: job.id, status: 'committed', ...summary });
+});
+
+app.get('/api/admin/bulk-jobs', requireAdmin, (req, res) => {
+  const limit = req.query.limit ? Number(req.query.limit) : 50;
+  res.json({ ok: true, jobs: db.listBulkJobs(limit) });
+});
+
+app.get('/api/admin/bulk-jobs/:id', requireAdmin, (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isFinite(id)) return res.status(400).json({ ok: false, error: 'bad_id' });
+  const job = db.getBulkJob(id);
+  if (!job) return res.status(404).json({ ok: false, error: 'not_found' });
+  res.json({ ok: true, job });
+});
+
+// CSV tương thích DMOS (GĐ1): name,email,role — không chứa password.
+// Chỉ gồm row đã commit có product dmos.
+app.get('/api/admin/bulk-jobs/:id/dmos-csv', requireAdmin, (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isFinite(id)) return res.status(400).json({ ok: false, error: 'bad_id' });
+  const job = db.getBulkJob(id);
+  if (!job) return res.status(404).json({ ok: false, error: 'not_found' });
+  const rows = job.rows
+    .filter((r) => (r.products || []).includes('dmos') && ['created', 'partial', 'skipped'].includes(r.status))
+    .map((r) => ({ name: r.name, email: r.email, role: (r.roles || {}).dmos || 'student' }));
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="dmos-import-job-${id}.csv"`);
+  res.send(dmosCsv(rows));
+});
+
+app.get('/api/admin/bulk-licenses/sample-csv', requireAdmin, (req, res) => {
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', 'attachment; filename="bulk-sample.csv"');
+  res.send(sampleBulkCsv());
 });
 
 // Chỉ lắng nghe khi chạy trực tiếp (node server.js). Khi được require
