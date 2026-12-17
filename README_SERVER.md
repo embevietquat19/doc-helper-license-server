@@ -143,14 +143,32 @@ không giới hạn), `used_this_month`, `month_key`. Bảng mới `flow_usage`
 DB cũ tự thêm cột khi server khởi động (`ALTER TABLE ... ADD COLUMN`,
 đã có thì bỏ qua) nên deploy 1.4.0 lên DB đang chạy không cần migrate tay.
 
+Phiên admin bền vững: bảng `admin_sessions` (`token_hash` = SHA-256 của
+token cookie, `created_at`, `last_seen_at`, `expires_at`) — migration
+additive/idempotent (`CREATE TABLE IF NOT EXISTS`), trước khi tạo bảng
+lần đầu trên DB đã có dữ liệu server tự sao lưu bằng `VACUUM INTO` vào
+`DATA_DIR/backups/licenses-before-admin-sessions-*.db` (an toàn cả khi
+DB ở chế độ WAL). Cookie `admin_token` httpOnly + SameSite=Lax + Secure
+khi HTTPS/production, hạn 30 ngày trượt (gia hạn + refresh cookie khi
+còn sử dụng, ghi DB tối đa 1 lần/giờ/phiên); logout xóa phiên ở server;
+phiên hết hạn bị dọn lúc khởi động/lúc tạo phiên mới. Restart/redeploy
+không đăng xuất admin — chỉ cần đăng nhập lại một lần đầu sau khi
+deploy bản này (phiên RAM cũ không chuyển sang được).
+
+`DATA_DIR` trên production phải là đường dẫn tuyệt đối **ngoài** thư mục
+repo/app; nếu nằm trong thư mục code server cảnh báo trong log (không
+chặn khởi động). `.gitignore` chặn `data/`, `backups/`, `*.db*`,
+`*.sqlite*`, `.env*` (trừ `.env.example`).
+
 ## Test
 
 ```bash
-npm test   # test-license-server (83) + test-flow-server (40) + test-hub (35 unit) + test-hub-server (61 integration)
+npm test   # test-license-server (83) + test-flow-server (40) + test-hub (35 unit) + test-hub-server (61 integration) + test-admin-session (30)
 node tests/test-license-server.mjs # bộ test gốc Doc Helper
 node tests/test-flow-server.mjs   # 40 test Flow (verify/consume/quota/hết hạn/revoke/tách product/admin)
 node tests/test-hub.mjs           # 35 unit License Hub (keys/CSV/validate/DB migration/bulk job/audit)
 node tests/test-hub-server.mjs    # 61 integration License Hub (verify/auth/rate-limit/CRUD/bulk 500 rows/DMOS CSV/hồi quy)
+node tests/test-admin-session.mjs # 30 phiên admin bền vững (login/logout/restart/hết hạn/gia hạn/backup migration/DATA_DIR)
 ```
 
 ## Deploy

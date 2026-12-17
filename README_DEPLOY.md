@@ -12,7 +12,7 @@ tải Tailieu.vn. Chỉ Tailieu.vn cần key — 4 site còn lại vẫn miễn 
 | Hosting | Hostinger **Business** (Web App Node.js) | Cùng gói đang chạy fbads.digimar.site; mỗi gói tối đa 5 website Node.js |
 | Runtime | **Node.js 24** | `node:sqlite` có sẵn từ Node 22+, không cần gói native |
 | Backend | **Express 4** (1 dependency duy nhất) | `npm install` chạy được trên shared hosting |
-| Cơ sở dữ liệu | **SQLite (file `licenses.db`)** qua `node:sqlite` | 1 file duy nhất, đã gitignore nên deploy lại không mất key |
+| Cơ sở dữ liệu | **SQLite (file `licenses.db`)** qua `node:sqlite` | Nằm trong `DATA_DIR` **ngoài thư mục repo** (bắt buộc trên production) + đã gitignore `*.db*`/`data/` nên deploy lại không mất key |
 | Bảo mật key | Chỉ lưu **hash SHA-256** của key | Lộ DB cũng không dùng được key; key gốc chỉ hiện 1 lần lúc tạo |
 
 ## 2. Cấu trúc
@@ -43,7 +43,8 @@ hoặc `{ "email": "khach@gmail.com", "deviceId": "uuid-cua-may-khach" }`
 - `{ ok: true, valid: false, reason: "invalid" | "expired" | "revoked" | "device_limit", expiresAt?, type? }`
 - Rate-limit: 60 lần / 10 phút / IP → 429.
 
-### API quản trị — cần đăng nhập (cookie `admin_token`, httpOnly, 12 giờ)
+### API quản trị — cần đăng nhập (cookie `admin_token`, httpOnly, SameSite=Lax, Secure khi HTTPS/production, 30 ngày trượt)
+Phiên admin lưu trong DB (bảng `admin_sessions`, chỉ lưu hash SHA-256 của token): restart/redeploy **không** đăng xuất, còn sử dụng thì tự gia hạn 30 ngày. Đăng xuất hủy phiên ở server. Lưu ý: bản đầu tiên có phiên bền vững thì admin cần **đăng nhập lại một lần** sau deploy (phiên RAM của bản cũ không chuyển sang được).
 - `POST /api/admin/login` `{ password }` — mật khẩu = biến môi trường `ADMIN_PASSWORD`
 - `GET /api/admin/stats`, `GET /api/admin/licenses`
 - `POST /api/admin/licenses` `{ days, maxDevices, note }` → trả về key gốc **1 lần duy nhất**
@@ -72,11 +73,13 @@ riêng). Không đẩy `node_modules/` và `data/` — đã gitignore.
    - `NODE_ENV=production`
    - `ADMIN_PASSWORD=` — mật khẩu quản trị trang /admin (đặt mật khẩu mạnh,
      **không để mặc định**; quên thì đổi lại biến này rồi redeploy)
-   - `DATA_DIR=` — nên đặt **ngoài thư mục repo** để dữ liệu an toàn tuyệt
-     đối, ví dụ `/home/u215032752/license-data` (xem đúng đường dẫn home
-     trong hPanel → File Manager; tự tạo thư mục này trước). Nếu để trống,
-     app dùng `license-server/data/` (vẫn an toàn qua các lần git pull vì
-     file đã gitignore).
+   - `DATA_DIR=` — **bắt buộc đặt đường dẫn tuyệt đối NGOÀI thư mục
+     repo/app** trên production, ví dụ `/home/u215032752/license-data`
+     (xem đúng đường dẫn home trong hPanel → File Manager; tự tạo thư
+     mục này trước). Để trống app dùng `data/` trong repo — chỉ hợp
+     chạy local; server cảnh báo trong log nếu `DATA_DIR` nằm trong
+     thư mục code, vì update code bằng cách thay thư mục app có thể
+     xóa mất DB.
 5. Bấm Deploy, chờ báo thành công.
 
 ### Bước 3 — Thiết lập lần đầu
@@ -130,8 +133,12 @@ curl -X POST https://license.digimar.site/api/verify \
 - **Key dùng quá số máy:** khách báo lỗi "vượt số thiết bị" thì vào `/admin`
   xem cột Thiết bị; có thể xóa key cũ và tạo key mới, hoặc tăng
   `maxDevices` bằng cách tạo key mới với số lớn hơn.
-- **Sao lưu:** tải file `licenses.db` trong `DATA_DIR` (hoặc `data/`) qua
-  File Manager trước mỗi lần deploy lớn. Mất file này = mất toàn bộ key.
+- **Sao lưu:** sao lưu **cả thư mục `DATA_DIR`** trước mỗi lần deploy
+  lớn (gồm `licenses.db` và `licenses.db-wal`/`-shm` nếu có — copy
+  riêng file `.db` khi còn `-wal` chưa checkpoint có thể thiếu dữ
+  liệu; an toàn nhất là dừng app rồi mới copy, hoặc dùng bản backup
+  trong `DATA_DIR/backups/` mà server tự tạo trước migration bảng
+  `admin_sessions`). Mất DB này = mất toàn bộ key + phiên admin.
 - **Quên mật khẩu quản trị:** đổi biến môi trường `ADMIN_PASSWORD` trong
   hPanel rồi redeploy Web App.
 
