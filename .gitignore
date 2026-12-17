@@ -1,3 +1,17 @@
 node_modules/
+# Dữ liệu thật không bao giờ vào git: thư mục data mặc định, mọi file
+# SQLite (kể cả -wal/-shm/-journal) và thư mục backup trong DATA_DIR.
 data/
+backups/
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite-journal
 .env
+.env.*
+!.env.example

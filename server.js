@@ -60,26 +60,58 @@ app.disable('x-powered-by');
 // rate-limit /api/verify sẽ đếm chung 1 giỏ cho tất cả mọi người).
 app.set('trust proxy', 1);
 
-// ---------- Phiên quản trị (token ngẫu nhiên trong cookie httpOnly) ----------
-const adminTokens = new Map(); // token -> expiresAt (ms)
-function issueAdminToken(res) {
-  const token = crypto.randomBytes(32).toString('hex');
-  adminTokens.set(token, Date.now() + 12 * 60 * 60 * 1000);
-  res.cookie('admin_token', token, {
+// ---------- Phiên quản trị bền vững (lưu trong DB, không còn trong RAM) ----------
+// Token ngẫu nhiên 32 byte nằm trong cookie httpOnly; DB (bảng
+// admin_sessions) chỉ lưu HASH SHA-256 của token — lộ DB cũng không dùng
+// lại được phiên. Hạn 30 ngày TRƯỢT: còn sử dụng thì tự gia hạn thêm
+// 30 ngày + refresh cookie, nhưng ghi DB tối đa 1 lần/giờ/phiên
+// (throttle) để không ghi DB ở mọi request. Restart/redeploy KHÔNG còn
+// đăng xuất admin. Lưu ý: phiên RAM của bản cũ không chuyển sang được,
+// nên sau khi deploy bản này admin cần đăng nhập lại MỘT lần đầu.
+const ADMIN_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 ngày
+const ADMIN_SESSION_REFRESH_THROTTLE_MS = 60 * 60 * 1000; // ghi DB tối đa 1 lần/giờ/phiên
+function hashAdminToken(token) {
+  return crypto.createHash('sha256').update(String(token)).digest('hex');
+}
+function isSecureRequest(req) {
+  if (IS_PROD || req.secure) return true;
+  const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  return proto === 'https';
+}
+function adminCookieOptions(req) {
+  return {
     httpOnly: true,
     sameSite: 'lax',
-    secure: IS_PROD,
-    maxAge: 12 * 60 * 60 * 1000,
+    secure: isSecureRequest(req),
+    maxAge: ADMIN_SESSION_TTL_MS,
     path: '/'
-  });
+  };
+}
+function issueAdminToken(req, res) {
+  const token = crypto.randomBytes(32).toString('hex');
+  const now = Date.now();
+  db.createAdminSession(hashAdminToken(token), now + ADMIN_SESSION_TTL_MS, now);
+  res.cookie('admin_token', token, adminCookieOptions(req));
   return token;
 }
-function isAdmin(req) {
-  const token = req.cookies?.admin_token || req.headers['x-admin-token'];
-  if (!token) return false;
-  const exp = adminTokens.get(token);
-  if (!exp) return false;
-  if (exp < Date.now()) { adminTokens.delete(token); return false; }
+function authenticateAdmin(req, res) {
+  const cookieToken = req.cookies?.admin_token;
+  const token = cookieToken || req.headers['x-admin-token'];
+  if (!token || typeof token !== 'string') return false;
+  const tokenHash = hashAdminToken(token);
+  const session = db.getAdminSession(tokenHash);
+  if (!session) return false;
+  const now = Date.now();
+  if (session.expiresAt <= now) { db.deleteAdminSession(tokenHash); return false; }
+  // Gia hạn trượt khi đã quá throttle kể từ lần ghi DB gần nhất.
+  if (now - session.lastSeenAt >= ADMIN_SESSION_REFRESH_THROTTLE_MS) {
+    const extended = db.touchAdminSession(tokenHash, now + ADMIN_SESSION_TTL_MS, now);
+    // Chỉ refresh cookie khi phiên đến từ cookie (header x-admin-token
+    // cho script thì không cần — và không nên — set cookie).
+    if (extended && cookieToken) {
+      res.cookie('admin_token', token, adminCookieOptions(req));
+    }
+  }
   return true;
 }
 // Cookie parser tối giản (không thêm dependency)
@@ -576,7 +608,7 @@ app.post('/api/flow/muse-tasks/:id/result', (req, res) => {
 
 // ---------- API quản trị ----------
 function requireAdmin(req, res, next) {
-  if (!isAdmin(req)) return res.status(401).json({ ok: false, error: 'unauthorized' });
+  if (!authenticateAdmin(req, res)) return res.status(401).json({ ok: false, error: 'unauthorized' });
   next();
 }
 
@@ -589,14 +621,19 @@ app.post('/api/admin/login', loginRateLimit, sameOrigin, (req, res) => {
   const b = Buffer.from(ADMIN_PASSWORD);
   const match = a.length === b.length && crypto.timingSafeEqual(a, b);
   if (!match) return res.status(401).json({ ok: false, error: 'wrong_password' });
-  issueAdminToken(res);
+  issueAdminToken(req, res);
   res.json({ ok: true });
 });
 
-app.post('/api/admin/logout', requireAdmin, (req, res) => {
-  const token = req.cookies?.admin_token;
-  if (token) adminTokens.delete(token);
-  res.clearCookie('admin_token', { path: '/' });
+// Đăng xuất: hủy phiên Ở SERVER (xóa dòng trong DB) + xóa cookie với
+// đúng thuộc tính đã set. Không bắt buộc phiên còn hạn — cookie hết hạn
+// vẫn xóa được, gọi lặp lại vẫn 200.
+app.post('/api/admin/logout', sameOrigin, (req, res) => {
+  const token = req.cookies?.admin_token || req.headers['x-admin-token'];
+  if (token && typeof token === 'string') db.deleteAdminSession(hashAdminToken(token));
+  const clearOpts = adminCookieOptions(req);
+  delete clearOpts.maxAge;
+  res.clearCookie('admin_token', clearOpts);
   res.json({ ok: true });
 });
 

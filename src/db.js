@@ -29,11 +29,63 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 
-const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, '..', 'data');
+const REPO_ROOT = path.join(__dirname, '..');
+// DATA_DIR nên là đường dẫn TUYỆT ĐỐI NGOÀI thư mục code (trên Hostinger:
+// một thư mục riêng ngoài application root) để deploy/update code không
+// bao giờ chạm tới DB. Để trống chỉ hợp cho chạy local (mặc định ./data).
+const DATA_DIR = (process.env.DATA_DIR && process.env.DATA_DIR.trim())
+  ? path.resolve(process.env.DATA_DIR.trim())
+  : path.join(REPO_ROOT, 'data');
 fs.mkdirSync(DATA_DIR, { recursive: true });
 const DB_PATH = path.join(DATA_DIR, 'licenses.db');
 
+// Cảnh báo (không chặn khởi động — tránh làm sập live) nếu DATA_DIR nằm
+// trong thư mục code: update code bằng cách thay/ghi đè thư mục app có
+// thể xóa mất DB. Trên production hãy đặt DATA_DIR ngoài repo.
+(function warnIfDataDirInsideRepo() {
+  const rel = path.relative(REPO_ROOT, DATA_DIR);
+  const insideRepo = rel === ''
+    || (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel));
+  if (insideRepo) {
+    console.log('[license-server] WARNING: DATA_DIR đang nằm TRONG thư mục code (' + DATA_DIR + '). '
+      + 'Trên production hãy đặt DATA_DIR là đường dẫn tuyệt đối NGOÀI thư mục repo/app '
+      + 'để deploy/update code không làm mất licenses.db.');
+  }
+})();
+
+const dbExistedBefore = (() => {
+  try { return fs.statSync(DB_PATH).size > 0; } catch (e) { return false; }
+})();
 const db = new DatabaseSync(DB_PATH);
+
+// Sao lưu DB TRƯỚC migration tạo bảng admin_sessions (phiên admin bền
+// vững) — chỉ chạy 1 lần, khi DB đã có từ trước mà chưa có bảng đó.
+// Dùng VACUUM INTO: bản sao nhất quán kể cả khi DB đang ở chế độ WAL
+// (copy thô file .db lúc còn -wal chưa checkpoint có thể thiếu dữ liệu).
+// Backup lỗi thì chỉ cảnh báo rồi vẫn chạy tiếp: migration này chỉ THÊM
+// bảng mới (additive), không sửa/xóa dữ liệu cũ, nên không đáng làm sập
+// server đang live.
+(function backupBeforeAdminSessionsMigration() {
+  if (!dbExistedBefore) return;
+  const exists = db.prepare(
+    "SELECT 1 AS x FROM sqlite_master WHERE type = 'table' AND name = 'admin_sessions'"
+  ).get();
+  if (exists) return;
+  try {
+    const backupDir = path.join(DATA_DIR, 'backups');
+    fs.mkdirSync(backupDir, { recursive: true });
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const backupPath = path.join(
+      backupDir, 'licenses-before-admin-sessions-' + stamp + '-' + process.pid + '.db'
+    );
+    db.exec("VACUUM INTO '" + backupPath.replace(/'/g, "''") + "'");
+    console.log('[license-server] Đã sao lưu DB trước migration admin_sessions: ' + backupPath);
+  } catch (e) {
+    console.log('[license-server] WARNING: không sao lưu được DB trước migration admin_sessions ('
+      + e.message + '). Migration chỉ thêm bảng mới nên vẫn tiếp tục; '
+      + 'hãy sao lưu DATA_DIR thủ công càng sớm càng tốt.');
+  }
+})();
 db.exec(`
   CREATE TABLE IF NOT EXISTS licenses (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -81,6 +133,16 @@ db.exec(`
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
     completed_at INTEGER
+  );
+  -- Phiên đăng nhập admin bền vững: chỉ lưu HASH SHA-256 của token
+  -- (token thô chỉ nằm trong cookie httpOnly của trình duyệt), hạn
+  -- 30 ngày trượt — còn sử dụng thì server gia hạn (xem server.js).
+  -- Restart/redeploy không còn đăng xuất admin.
+  CREATE TABLE IF NOT EXISTS admin_sessions (
+    token_hash TEXT PRIMARY KEY,
+    created_at INTEGER NOT NULL,
+    last_seen_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL
   );
 `);
 // DB cũ (tạo trước 1.1.0) chưa có cột email — thêm vào, đã có thì bỏ qua.
@@ -172,6 +234,7 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_bulk_job_rows_job ON bulk_job_rows(job_id);
   CREATE INDEX IF NOT EXISTS idx_hub_audit_license ON hub_audit(license_id, created_at);
   CREATE INDEX IF NOT EXISTS idx_hub_audit_job ON hub_audit(job_id, created_at);
+  CREATE INDEX IF NOT EXISTS idx_admin_sessions_expires ON admin_sessions(expires_at);
 `);
 // Unique (email, product) chỉ cho license đang hoạt động + unique
 // fbads_username: bọc try/catch để DB cũ có dữ liệu trùng (nếu có) không
@@ -184,6 +247,9 @@ try {
   db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_licenses_fbads_username_unique ON licenses(fbads_username) WHERE fbads_username <> '';`);
 } catch (e) { console.log('[license-server] WARNING: không tạo được unique index fbads_username:', e.message); }
 // DB cũ chưa có bảng flow_usage — CREATE TABLE IF NOT EXISTS ở trên đã lo.
+// Dọn phiên admin đã hết hạn mỗi lần khởi động (createAdminSession cũng
+// dọn, nên bảng không phình theo thời gian).
+db.prepare('DELETE FROM admin_sessions WHERE expires_at <= ?').run(Date.now());
 
 function museTaskRow(r) {
   if (!r) return null;
@@ -286,6 +352,39 @@ function touchDevice(keyHashOrId, deviceId, byId) {
 module.exports = {
   db,
   DB_PATH,
+  DATA_DIR,
+  // ---- Phiên admin bền vững (token_hash = SHA-256 của token cookie) ----
+  createAdminSession(tokenHash, expiresAt, now) {
+    const t = Number.isFinite(now) ? now : Date.now();
+    db.prepare('DELETE FROM admin_sessions WHERE expires_at <= ?').run(t);
+    db.prepare(
+      'INSERT INTO admin_sessions (token_hash, created_at, last_seen_at, expires_at) VALUES (?, ?, ?, ?)'
+    ).run(tokenHash, t, t, expiresAt);
+  },
+  getAdminSession(tokenHash) {
+    const r = db.prepare(
+      'SELECT token_hash, created_at, last_seen_at, expires_at FROM admin_sessions WHERE token_hash = ?'
+    ).get(tokenHash);
+    return r ? {
+      tokenHash: r.token_hash, createdAt: r.created_at,
+      lastSeenAt: r.last_seen_at, expiresAt: r.expires_at
+    } : null;
+  },
+  // Gia hạn trượt: chỉ cập nhật khi phiên còn hạn. Trả true nếu đã ghi.
+  touchAdminSession(tokenHash, expiresAt, now) {
+    const t = Number.isFinite(now) ? now : Date.now();
+    const r = db.prepare(
+      'UPDATE admin_sessions SET last_seen_at = ?, expires_at = ? WHERE token_hash = ? AND expires_at > ?'
+    ).run(t, expiresAt, tokenHash, t);
+    return r.changes > 0;
+  },
+  deleteAdminSession(tokenHash) {
+    return db.prepare('DELETE FROM admin_sessions WHERE token_hash = ?').run(tokenHash).changes > 0;
+  },
+  pruneExpiredAdminSessions(now) {
+    const t = Number.isFinite(now) ? now : Date.now();
+    return db.prepare('DELETE FROM admin_sessions WHERE expires_at <= ?').run(t).changes;
+  },
   createLicense({ keyHash, prefix, note, expiresAt, maxDevices, email, zalo, product, plan, monthlyQuota, role, cohortId, cohortName, fbadsUsername, source, jobId, bundleId }) {
     const now = Date.now();
     const prod = product || 'doc-helper';

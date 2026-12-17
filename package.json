@@ -9,7 +9,7 @@
   },
   "scripts": {
     "start": "node server.js",
-    "test": "node tests/test-license-server.mjs && node tests/test-flow-server.mjs && node tests/test-hub.mjs && node tests/test-hub-server.mjs"
+    "test": "node tests/test-license-server.mjs && node tests/test-flow-server.mjs && node tests/test-hub.mjs && node tests/test-hub-server.mjs && node tests/test-admin-session.mjs"
   },
   "dependencies": {
     "express": "^4.22.3"
